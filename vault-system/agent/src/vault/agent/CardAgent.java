@@ -104,6 +104,9 @@ public class CardAgent {
                 case "POST /card/sign" -> sign(body);
                 case "POST /card/admin" -> adminAction(body, token);
                 case "POST /dev/blank-card" -> blankCard();
+                case "POST /dev/session/open" -> openDevSession();
+                case "POST /dev/session/apdu" -> transmitDevApdu(body);
+                case "POST /dev/session/close" -> closeDevSession();
                 default -> throw new AgentException(404, "NOT_FOUND", "Không có " + route);
             };
             send(ex, 200, result);
@@ -231,6 +234,33 @@ public class CardAgent {
         }
         cards.redeploy(cap, props);
         return cardStatus();
+    }
+
+    /** POST /dev/session/open: mở kết nối giữ nguyên phiên cho App Android (chỉ chế độ dev). */
+    Map<String, Object> openDevSession() {
+        if (!dev) {
+            throw new AgentException(403, "NOT_DEV", "Chỉ dùng được khi agent chạy với --dev");
+        }
+        return statusJson(cards.openDevSession());
+    }
+
+    /** POST /dev/session/apdu: gửi 1 APDU hex trong phiên dev đang mở. */
+    Map<String, Object> transmitDevApdu(Map<String, Object> body) {
+        if (!dev) {
+            throw new AgentException(403, "NOT_DEV", "Chỉ dùng được khi agent chạy với --dev");
+        }
+        byte[] cmd = HEX.parseHex(str(body, "apdu"));
+        byte[] resp = cards.transmitDevSession(cmd);
+        return Json.obj("response", HEX.formatHex(resp));
+    }
+
+    /** POST /dev/session/close: đóng phiên dev, nhả simulator cho Web / Eclipse. */
+    Map<String, Object> closeDevSession() {
+        if (!dev) {
+            throw new AgentException(403, "NOT_DEV", "Chỉ dùng được khi agent chạy với --dev");
+        }
+        cards.closeDevSession();
+        return Json.obj("ok", true);
     }
 
     // ------------------------------------------------------------------ tiện ích

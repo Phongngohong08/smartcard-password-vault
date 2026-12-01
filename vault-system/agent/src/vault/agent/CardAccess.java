@@ -31,6 +31,7 @@ public class CardAccess {
     }
 
     private final String reader;
+    private Card devSessionCard;
 
     public CardAccess(String reader) {
         this.reader = reader;
@@ -40,7 +41,69 @@ public class CardAccess {
         return reader;
     }
 
+    /** Mở một phiên kết nối giữ nguyên (dùng cho chế độ --dev với Android Emulator). */
+    public synchronized VaultCard.Status openDevSession() {
+        closeDevSession();
+        Card card = connect();
+        try {
+            VaultCard vc = new VaultCard(cmd -> card.getBasicChannel().transmit(new CommandAPDU(cmd)).getBytes());
+            VaultCard.Resp sel = vc.select();
+            if (!sel.ok()) {
+                throw new AgentException(409, "NO_APPLET",
+                        String.format("Thẻ không có applet Vault (SELECT trả %04X)", sel.sw()), sel.sw());
+            }
+            VaultCard.Status status = vc.getStatus();
+            this.devSessionCard = card;
+            return status;
+        } catch (AgentException e) {
+            disconnectQuietly(card);
+            throw e;
+        } catch (CardException e) {
+            disconnectQuietly(card);
+            throw new AgentException(503, "CARD_IO", "Mất kết nối với thẻ: " + e.getMessage());
+        } catch (Exception e) {
+            disconnectQuietly(card);
+            throw new AgentException(500, "CARD_ERROR", "Lỗi khi mở phiên thẻ: " + e.getMessage());
+        }
+    }
+
+    /** Truyền một lệnh APDU thô trên phiên dev đang mở, giữ nguyên trạng thái RAM (PIN) trên thẻ. */
+    public synchronized byte[] transmitDevSession(byte[] command) {
+        if (devSessionCard == null) {
+            throw new AgentException(409, "NO_SESSION", "Phiên dev chưa mở - hãy gọi /dev/session/open trước");
+        }
+        try {
+            return devSessionCard.getBasicChannel().transmit(new CommandAPDU(command)).getBytes();
+        } catch (CardException e) {
+            closeDevSession();
+            throw new AgentException(503, "CARD_IO", "Mất kết nối với thẻ trong phiên dev: " + e.getMessage());
+        }
+    }
+
+    /** Đóng phiên dev và nhả kết nối simulator/đầu đọc. */
+    public synchronized void closeDevSession() {
+        if (devSessionCard != null) {
+            disconnectQuietly(devSessionCard);
+            devSessionCard = null;
+        }
+    }
+
+    private static void disconnectQuietly(Card card) {
+        if (card == null) {
+            return;
+        }
+        try {
+            card.disconnect(false);
+        } catch (CardException ignored) {
+            // bỏ qua
+        }
+    }
+
     public synchronized <T> T with(CardOp<T> op) {
+        if (devSessionCard != null) {
+            throw new AgentException(503, "READER_BUSY",
+                    "Đầu đọc đang được giữ bởi phiên App Android dev - hãy ngắt kết nối trên App");
+        }
         Card card = connect();
         try {
             VaultCard vc = new VaultCard(cmd -> card.getBasicChannel().transmit(new CommandAPDU(cmd)).getBytes());
@@ -67,6 +130,7 @@ public class CardAccess {
 
     /** Dùng cho /dev/blank-card: chạy thao tác trên kênh thô (không SELECT applet). */
     public synchronized void withRaw(java.util.function.Consumer<Card> op) {
+        closeDevSession();
         Card card = connect();
         try {
             op.accept(card);

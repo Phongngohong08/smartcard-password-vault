@@ -3,8 +3,11 @@ package com.example.cardrecognition.ui.vault
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.PersistableBundle
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -13,14 +16,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -41,14 +47,16 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SelectableChipColors
+import com.example.cardrecognition.ui.components.AppOutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -61,13 +69,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.cardrecognition.R
 import com.example.cardrecognition.card.EntryGroup
 import com.example.cardrecognition.card.VaultEntryMeta
+import com.example.cardrecognition.ui.theme.BrandGray
+import com.example.cardrecognition.ui.theme.LightOnSurfaceVariant
+import com.example.cardrecognition.ui.theme.LightSurfaceVariant
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -86,6 +101,7 @@ fun VaultScreen(viewModel: VaultViewModel) {
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 100),
         snackbarHost = { SnackbarHost(snackHost) },
         floatingActionButton = {
             FloatingActionButton(onClick = viewModel::openAddEditor) {
@@ -96,8 +112,7 @@ fun VaultScreen(viewModel: VaultViewModel) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(vertical = 8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -105,50 +120,73 @@ fun VaultScreen(viewModel: VaultViewModel) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "Két mật khẩu (${state.totalUsedSlots}/32 ô)",
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    text = "Két mật khẩu (${state.totalUsedSlots}/32 ô)",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    color = BrandGray,
+                    fontSize = 22.sp
                 )
-                IconButton(onClick = viewModel::refresh) {
+                IconButton(modifier = Modifier.padding(horizontal = 16.dp),
+                    onClick = viewModel::refresh) {
                     Icon(Icons.Default.Refresh, contentDescription = "Tải lại")
                 }
             }
 
-            OutlinedTextField(
+            AppOutlinedTextField(
                 value = state.searchQuery,
                 onValueChange = viewModel::onQueryChange,
-                placeholder = { Text("Tìm dịch vụ, URL, tên đăng nhập...") },
-                singleLine = true,
+                placeholder = "Tìm dịch vụ, URL, tên đăng nhập...",
                 trailingIcon = {
                     IconButton(onClick = viewModel::refresh) {
                         Icon(Icons.Default.Search, contentDescription = "Tìm trên thẻ")
                     }
                 },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
             )
 
             Spacer(Modifier.height(8.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                FilterChip(
-                    selected = state.selectedGroup == null,
-                    onClick = { viewModel.selectGroup(null) },
-                    label = { Text("Tất cả") }
-                )
-                EntryGroup.entries.forEach { grp ->
+                item {
+                    FilterChip(
+                        selected = state.selectedGroup == null,
+                        onClick = { viewModel.selectGroup(null) },
+                        label = { Text("Tất cả") },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            labelColor = LightOnSurfaceVariant,
+                            selectedLabelColor = Color.White,
+                            selectedContainerColor = LightOnSurfaceVariant,
+                        ),
+                        elevation = FilterChipDefaults.filterChipElevation(
+                            elevation = 5.dp
+                        )
+                    )
+                }
+                items(EntryGroup.entries) {
+                        grp ->
                     FilterChip(
                         selected = state.selectedGroup == grp,
                         onClick = { viewModel.selectGroup(grp) },
-                        label = { Text(grp.label) }
+                        label = { Text(grp.label) },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            labelColor = LightOnSurfaceVariant,
+                            selectedLabelColor = Color.White,
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            selectedContainerColor = LightOnSurfaceVariant,
+                        ),
+                        elevation = FilterChipDefaults.filterChipElevation(
+                            elevation = 5.dp
+                        )
                     )
                 }
             }
-
             Spacer(Modifier.height(8.dp))
 
             when {
@@ -162,9 +200,12 @@ fun VaultScreen(viewModel: VaultViewModel) {
                 }
                 state.entries.isEmpty() -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            "Chưa có bản ghi nào. Bấm + để thêm tài khoản vào thẻ.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Icon(
+                            painter = painterResource(R.drawable.empty),
+                            contentDescription = "",
+                            modifier = Modifier.size(150.dp).align(Alignment.Center),
+                            tint = Color.Unspecified
+
                         )
                     }
                 }
@@ -282,7 +323,6 @@ private fun EntryDetailSheet(
                             revealedPassword != null -> revealedPassword
                             else -> "••••••••••••"
                         },
-                        fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.titleMedium
                     )
                 }
@@ -328,6 +368,7 @@ private fun EntryEditorDialog(
     onDismiss: () -> Unit
 ) {
     AlertDialog(
+        containerColor = LightSurfaceVariant,
         onDismissRequest = onDismiss,
         title = { Text(if (state.editingSlot == null) "Thêm tài khoản mới" else "Sửa ô #${state.editingSlot}") },
         text = {
@@ -337,91 +378,66 @@ private fun EntryEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                AppOutlinedTextField(
                     value = state.service,
                     onValueChange = { v -> onChange { it.copy(service = v) } },
-                    label = { Text("Dịch vụ * (≤32 byte)") },
-                    singleLine = true,
+                    label = "Dịch vụ",
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                AppOutlinedTextField(
                     value = state.username,
                     onValueChange = { v -> onChange { it.copy(username = v) } },
-                    label = { Text("Tên đăng nhập") },
-                    singleLine = true,
+                    label = "Tên đăng nhập",
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                AppOutlinedTextField(
                     value = state.url,
                     onValueChange = { v -> onChange { it.copy(url = v) } },
-                    label = { Text("URL") },
-                    singleLine = true,
+                    label = "URL",
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                AppOutlinedTextField(
                     value = state.note,
                     onValueChange = { v -> onChange { it.copy(note = v) } },
-                    label = { Text("Ghi chú") },
-                    singleLine = true,
+                    label = "Ghi chú",
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 Text("Nhóm", style = MaterialTheme.typography.labelMedium)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    EntryGroup.entries.forEach { grp ->
+                    items(EntryGroup.entries) {
+                            grp ->
                         FilterChip(
                             selected = state.group == grp,
                             onClick = { onChange { it.copy(group = grp) } },
-                            label = { Text(grp.label) }
+                            label = { Text(grp.label) },
+                            shape = RoundedCornerShape(8.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                selectedContainerColor = LightOnSurfaceVariant,
+                                labelColor = LightOnSurfaceVariant,
+                                selectedLabelColor = Color.White,
+                            ),
+                            elevation = FilterChipDefaults.filterChipElevation(
+                                elevation = 5.dp
+                            )
                         )
                     }
                 }
-
-                OutlinedTextField(
+                AppOutlinedTextField(
                     value = state.password,
                     onValueChange = { v -> onChange { it.copy(password = v) } },
-                    label = {
-                        Text(
-                            if (state.editingSlot == null) "Mật khẩu *"
-                            else "Mật khẩu mới (để trống nếu giữ nguyên)"
-                        )
+                    label = if (state.editingSlot == null) {
+                        "Mật khẩu *"
+                    } else {
+                        "Mật khẩu mới (để trống nếu giữ nguyên)"
                     },
-                    singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Sinh mật khẩu trên thẻ (${state.genLength} ký tự)", style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = onGenerate, enabled = !state.isGenerating) {
-                        Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.size(4.dp))
-                        Text(if (state.isGenerating) "Đang sinh..." else "Tạo ngẫu nhiên")
-                    }
-                }
-
-                Slider(
-                    value = state.genLength.toFloat(),
-                    onValueChange = { v -> onChange { it.copy(genLength = v.toInt()) } },
-                    valueRange = 8f..32f
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    FlagCheck("a-z", state.genLower) { c -> onChange { it.copy(genLower = c) } }
-                    FlagCheck("A-Z", state.genUpper) { c -> onChange { it.copy(genUpper = c) } }
-                    FlagCheck("0-9", state.genDigit) { c -> onChange { it.copy(genDigit = c) } }
-                    FlagCheck("!@#", state.genSymbol) { c -> onChange { it.copy(genSymbol = c) } }
-                }
-
                 if (state.error != null) {
                     Text(state.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }

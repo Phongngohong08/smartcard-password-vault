@@ -6,6 +6,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.example.cardrecognition.ui.connect.ConnectViewModel
 import com.example.cardrecognition.ui.navigation.AppNavHost
 import com.example.cardrecognition.ui.theme.CardRecognitionTheme
@@ -21,6 +24,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         nfcAdapter = NfcAdapter.getDefaultAdapter(this)
         enableEdgeToEdge()
+        hideSystemNavigationBar()
         setContent {
             CardRecognitionTheme {
                 AppNavHost(connectViewModel = connectViewModel)
@@ -28,8 +32,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            hideSystemNavigationBar()
+        }
+    }
+
+    private fun hideSystemNavigationBar() {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.navigationBars())
+    }
+
     override fun onResume() {
         super.onResume()
+        hideSystemNavigationBar()
         nfcAdapter?.enableReaderMode(
             this,
             { tag ->

@@ -28,9 +28,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import com.example.cardrecognition.ui.components.AppOutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -129,11 +129,10 @@ fun PinScreen(
             }
 
             Spacer(Modifier.height(20.dp))
-            OutlinedTextField(
+            AppOutlinedTextField(
                 value = state.pin,
                 onValueChange = viewModel::onPinChange,
-                label = { Text("Mã PIN (6–12 ký tự)") },
-                singleLine = true,
+                label = "Mã PIN (6–12 ký tự)",
                 visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
                     IconButton(onClick = { showPin = !showPin }) {
@@ -235,32 +234,29 @@ fun PukScreen(
             )
 
             Spacer(Modifier.height(16.dp))
-            OutlinedTextField(
+            AppOutlinedTextField(
                 value = state.puk,
                 onValueChange = viewModel::updatePuk,
-                label = { Text("Mã PUK (8 chữ số)") },
-                singleLine = true,
+                label = "Mã PUK (8 chữ số)",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                 visualTransformation = PasswordVisualTransformation(),
                 enabled = !state.disabledForever,
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
+            AppOutlinedTextField(
                 value = state.newPin,
                 onValueChange = viewModel::updateNewPin,
-                label = { Text("PIN mới (6–12 ký tự)") },
-                singleLine = true,
+                label = "PIN mới (6–12 ký tự)",
                 visualTransformation = PasswordVisualTransformation(),
                 enabled = !state.disabledForever,
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
+            AppOutlinedTextField(
                 value = state.confirmPin,
                 onValueChange = viewModel::updateConfirmPin,
-                label = { Text("Nhập lại PIN mới") },
-                singleLine = true,
+                label = "Nhập lại PIN mới",
                 visualTransformation = PasswordVisualTransformation(),
                 enabled = !state.disabledForever,
                 modifier = Modifier.fillMaxWidth()

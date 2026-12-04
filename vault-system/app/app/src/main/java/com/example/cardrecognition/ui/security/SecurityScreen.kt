@@ -25,8 +25,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import com.example.cardrecognition.ui.components.AppOutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,7 +36,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.cardrecognition.ui.theme.BrandGray
 
 @Composable
 fun SecurityScreen(
@@ -59,10 +61,13 @@ fun SecurityScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(16.dp)
+            .padding(bottom = 100.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text("Bảo mật & Sao lưu", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("Bảo mật & Sao lưu", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+            color = BrandGray,
+            fontSize = 22.sp)
 
         if (state.error != null) {
             Text(state.error.orEmpty(), color = MaterialTheme.colorScheme.error)
@@ -75,27 +80,24 @@ fun SecurityScreen(
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Đổi mã PIN", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                OutlinedTextField(
+                AppOutlinedTextField(
                     value = state.oldPin,
                     onValueChange = { v -> viewModel.updateField { it.copy(oldPin = v) } },
-                    label = { Text("PIN hiện tại") },
-                    singleLine = true,
+                    label = "PIN hiện tại",
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                AppOutlinedTextField(
                     value = state.newPin,
                     onValueChange = { v -> viewModel.updateField { it.copy(newPin = v) } },
-                    label = { Text("PIN mới (6–12 ký tự)") },
-                    singleLine = true,
+                    label = "PIN mới (6–12 ký tự)",
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                AppOutlinedTextField(
                     value = state.confirmPin,
                     onValueChange = { v -> viewModel.updateField { it.copy(confirmPin = v) } },
-                    label = { Text("Nhập lại PIN mới") },
-                    singleLine = true,
+                    label = "Nhập lại PIN mới",
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -118,11 +120,10 @@ fun SecurityScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                OutlinedTextField(
+                AppOutlinedTextField(
                     value = state.backupPassphrase,
                     onValueChange = { v -> viewModel.updateField { it.copy(backupPassphrase = v) } },
-                    label = { Text("Passphrase sao lưu (8–64 ký tự)") },
-                    singleLine = true,
+                    label = "Passphrase sao lưu (8–64 ký tự)",
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -203,11 +204,10 @@ fun SecurityScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Nhập đúng passphrase đã dùng khi tạo bản sao lưu (${restoreTarget.entries} bản ghi).")
-                    OutlinedTextField(
+                    AppOutlinedTextField(
                         value = state.restorePassphrase,
                         onValueChange = { v -> viewModel.updateField { it.copy(restorePassphrase = v) } },
-                        label = { Text("Passphrase") },
-                        singleLine = true,
+                        label = "Passphrase",
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
                     )

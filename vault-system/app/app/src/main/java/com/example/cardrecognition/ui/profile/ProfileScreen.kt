@@ -30,8 +30,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import com.example.cardrecognition.ui.components.AppOutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -43,7 +43,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.cardrecognition.ui.theme.BrandGray
 
 @Composable
 fun ProfileScreen(viewModel: ProfileViewModel) {
@@ -80,7 +82,9 @@ fun ProfileScreen(viewModel: ProfileViewModel) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Hồ sơ trên thẻ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("Hồ sơ trên thẻ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                color = BrandGray,
+                fontSize = 22.sp)
             if (!state.isEditing) {
                 IconButton(onClick = { viewModel.setEditing(true) }) {
                     Icon(Icons.Default.Edit, contentDescription = "Sửa hồ sơ")
@@ -132,36 +136,32 @@ fun ProfileScreen(viewModel: ProfileViewModel) {
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OutlinedTextField(
+                    AppOutlinedTextField(
                         value = state.profile.name,
                         onValueChange = { v -> viewModel.updateProfileField { it.copy(name = v) } },
-                        label = { Text("Họ tên") },
+                        label = "Họ tên",
                         enabled = state.isEditing,
-                        singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
+                    AppOutlinedTextField(
                         value = state.profile.dob,
                         onValueChange = { v -> viewModel.updateProfileField { it.copy(dob = v) } },
-                        label = { Text("Ngày sinh (đúng 10 ký tự, vd 2004-05-17)") },
+                        label = "Ngày sinh (đúng 10 ký tự, vd 2004-05-17)",
                         enabled = state.isEditing,
-                        singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
+                    AppOutlinedTextField(
                         value = state.profile.email,
                         onValueChange = { v -> viewModel.updateProfileField { it.copy(email = v) } },
-                        label = { Text("Email") },
+                        label = "Email",
                         enabled = state.isEditing,
-                        singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
+                    AppOutlinedTextField(
                         value = state.profile.phone,
                         onValueChange = { v -> viewModel.updateProfileField { it.copy(phone = v) } },
-                        label = { Text("Số điện thoại") },
+                        label = "Số điện thoại",
                         enabled = state.isEditing,
-                        singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }

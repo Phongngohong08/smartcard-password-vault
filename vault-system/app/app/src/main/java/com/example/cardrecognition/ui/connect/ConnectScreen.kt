@@ -26,9 +26,9 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import com.example.cardrecognition.ui.components.AppOutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.cardrecognition.card.ConnectionMode
+import com.example.cardrecognition.ui.theme.InterFontFamily
 
 @Composable
 fun ConnectScreen(
@@ -89,13 +90,6 @@ fun ConnectScreen(
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Két mật khẩu phần cứng bảo vệ bằng AES-128 & RSA-2048",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
 
             Spacer(Modifier.height(20.dp))
 
@@ -103,7 +97,8 @@ fun ConnectScreen(
                 FilterChip(
                     selected = state.mode == ConnectionMode.SIMULATOR,
                     onClick = { viewModel.selectMode(ConnectionMode.SIMULATOR) },
-                    label = { Text("Simulator (PC)") },
+                    label = { Text("Simulator (PC)", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold) },
+
                     leadingIcon = { Icon(Icons.Default.DeveloperBoard, null, modifier = Modifier.size(18.dp)) }
                 )
                 FilterChip(
@@ -123,19 +118,17 @@ fun ConnectScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Cấu hình địa chỉ máy chủ", style = MaterialTheme.typography.titleSmall)
-                        OutlinedTextField(
+                        AppOutlinedTextField(
                             value = state.serverUrl,
                             onValueChange = { viewModel.updateUrls(it, state.agentUrl) },
-                            label = { Text("Vault Server URL") },
-                            singleLine = true,
+                            label = "Vault Server URL",
                             modifier = Modifier.fillMaxWidth()
                         )
                         if (state.mode == ConnectionMode.SIMULATOR) {
-                            OutlinedTextField(
+                            AppOutlinedTextField(
                                 value = state.agentUrl,
                                 onValueChange = { viewModel.updateUrls(state.serverUrl, it) },
-                                label = { Text("Card Agent Bridge URL (--dev)") },
-                                singleLine = true,
+                                label = "Card Agent Bridge URL (--dev)",
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -165,13 +158,6 @@ fun ConnectScreen(
                         Text("Kết nối thẻ & Xác thực RSA")
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = "Yêu cầu: start-dev.ps1 -Dev đang chạy trên PC và APDU Console Eclipse đã Disconnect.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
             } else {
                 Card(
                     modifier = Modifier.fillMaxWidth(),

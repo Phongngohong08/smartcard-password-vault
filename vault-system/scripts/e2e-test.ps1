@@ -1,6 +1,13 @@
 ﻿# Kiểm thử end-to-end: Vault server + Card Agent (chế độ --dev) + thẻ trên simulator.
 # Cần: MySQL, server (:8080), agent chạy với -Dev. Mỗi lần chạy sẽ nạp lại thẻ trắng.
 #   .\scripts\e2e-test.ps1
+#
+# "End-to-end" = đi qua mọi tầng thật: script đóng vai web quản trị và app người dùng, gọi HTTP tới server và agent,
+# agent gửi APDU xuống applet thật trên simulator, server ghi CSDL thật. Không giả lập (mock) tầng nào.
+# Mỗi Check / Expect là một test; cuối script in tổng số đạt / lỗi, mã thoát = số test lỗi (0 = tất cả đạt).
+# Chú ý: script nạp lại thẻ trắng trên simulator mà agent đang dùng, nên thẻ đang có trên đó sẽ mất.
+
+# Tài khoản admin mặc định; đổi mật khẩu admin rồi thì truyền -AdminPassword '<mật khẩu mới>'.
 param(
     [string]$Server = 'http://127.0.0.1:8080',
     [string]$Agent = 'http://127.0.0.1:8765',
@@ -8,11 +15,22 @@ param(
     [string]$AdminPassword = 'admin123'
 )
 $ErrorActionPreference = 'Stop'
+# Dùng System.Net.Http.HttpClient của .NET thay vì Invoke-RestMethod: trên PowerShell 5.1, Invoke-RestMethod
+# ném lỗi khi gặp mã 4xx / 5xx, trong khi nhiều test ở đây CỐ Ý chờ 401, 403, 409... để kiểm tra.
+# Thời hạn 60 giây vì ISSUE (sinh khoá RSA trên thẻ) có thể lâu.
 Add-Type -AssemblyName System.Net.Http
 $http = New-Object System.Net.Http.HttpClient
 $http.Timeout = [TimeSpan]::FromSeconds(60)
+# $script:... : biến ở phạm vi script, để các hàm bên dưới cộng dồn được (biến thường trong hàm chỉ là bản sao cục bộ).
 $script:pass = 0; $script:fail = 0
 
+# ===================== Hàm tiện ích =====================
+
+# Gửi một request HTTP, trả về đối tượng { Status, Json, Text }.
+#   $token : thêm header Authorization: Bearer <token> (token admin hoặc token thẻ)
+#   $origin: thêm header Origin, để giả làm một trang web (kiểm tra agent chặn origin lạ)
+#   $body  : hashtable PowerShell, đổi thành JSON (ConvertTo-Json -Depth 6 để không cắt object lồng nhau)
+# .Result: chờ tác vụ bất đồng bộ (SendAsync) xong. Response không phải JSON thì Json = $null, vẫn giữ Text để in lỗi.
 function Call($method, $url, $body = $null, $token = $null, $origin = $null) {
     $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::new($method), $url)
     if ($token) { $req.Headers.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue('Bearer', $token) }
@@ -27,6 +45,8 @@ function Call($method, $url, $body = $null, $token = $null, $origin = $null) {
     [pscustomobject]@{ Status = [int]$resp.StatusCode; Json = $json; Text = $text }
 }
 
+# Check: một test với điều kiện $ok tuỳ ý. Expect: test "mã HTTP phải đúng bằng $status".
+# Section: in tiêu đề nhóm test.
 function Check($name, $ok, $detail = '') {
     if ($ok) { $script:pass++; Write-Host "  [ĐẠT] $name" }
     else { $script:fail++; Write-Host "  [LỖI] $name  <-- $detail" -ForegroundColor Red }
@@ -34,6 +54,8 @@ function Check($name, $ok, $detail = '') {
 function Expect($name, $r, $status) { Check $name ($r.Status -eq $status) "HTTP $($r.Status) $($r.Text)" }
 function Section($s) { Write-Host "`n--- $s" -ForegroundColor Cyan }
 
+# Xác thực thẻ bằng RSA: xin challenge từ server, nhờ agent cho thẻ ký. Trả cả challenge lẫn chữ ký
+# để test gửi tiếp lên /api/auth/verify hoặc /activate (và cố ý sửa chữ ký để giả thẻ giả).
 function Sign($cardId, $tokenForLog) {
     $ch = Call POST "$Server/api/auth/challenge" @{ cardId = $cardId }
     $sg = Call POST "$Agent/card/sign" @{ challenge = $ch.Json.challenge }
@@ -41,6 +63,8 @@ function Sign($cardId, $tokenForLog) {
 }
 
 # Phát hành một thẻ trắng từ đầu đến cuối, giống trang "Phát hành thẻ" trên web
+# Đúng 5 bước như web: nạp thẻ trắng -> xin mã thẻ tiếp theo -> agent ISSUE -> server lưu khoá công khai
+# -> thẻ ký challenge -> server kích hoạt. $replaces: mã thẻ cũ nếu đây là thẻ thay thế.
 function IssueCard($token, $ownerName, $replaces = '') {
     $blank = Call POST "$Agent/dev/blank-card"
     $id = (Call GET "$Server/api/cards/next-id" -token $token).Json.cardId
@@ -54,6 +78,7 @@ function IssueCard($token, $ownerName, $replaces = '') {
 }
 
 # ======================================================================
+# Hai thành phần đang chạy đúng chế độ; agent chặn trang web lạ; thiếu token thì bị từ chối ở cả server lẫn agent.
 Section 'Agent và server'
 $h = Call GET "$Agent/health"
 Check 'Agent chạy ở chế độ dev' ($h.Status -eq 200 -and $h.Json.dev) $h.Text
@@ -62,10 +87,14 @@ Expect 'Agent từ chối origin lạ (http://evil.example)' (Call GET "$Agent/c
 Expect 'Agent nhận origin web quản trị' (Call GET "$Agent/card" -origin 'http://localhost:5173') 200
 $login = Call POST "$Server/api/admin/login" @{ username = $AdminUser; password = $AdminPassword }
 Expect 'Admin đăng nhập' $login 200
+# $T: token admin, dùng cho mọi thao tác quản trị bên dưới.
 $T = $login.Json.token
 Expect 'API admin không có token -> 401' (Call GET "$Server/api/cards") 401
 Expect 'Agent phát hành không có token -> 401' (Call POST "$Agent/card/issue" @{ cardId = 'SC999999'; pin = '123456'; puk = '12345678' }) 401
 
+# Phát hành thẻ đầy đủ, rồi kiểm hai điều không được xảy ra: phát hành đè lên thẻ đã có dữ liệu,
+# và xin adminKey lần nữa cho mã thẻ đã phát hành (adminKey chỉ được trao một lần).
+# modulusHex dài 512 ký tự hex = 256 byte = khoá RSA-2048.
 Section 'Phát hành thẻ'
 $c1 = IssueCard $T 'Nguyễn Văn An'
 $id = $c1.Id
@@ -78,6 +107,10 @@ Check "Thẻ đang cắm: $id, Hoạt động" ($card.Json.cardId -eq $id -and $
 Expect 'Phát hành lại thẻ đã có dữ liệu -> 409' (Call POST "$Agent/card/issue" @{ cardId = 'SC999999'; pin = '123456'; puk = '12345678' } $T) 409
 Expect 'Xin adminKey cho mã thẻ đã phát hành -> 409' (Call POST "$Server/api/cards/$id/issue-key" @{} $T) 409
 
+# Đóng vai app: ký challenge, đổi lấy token thẻ ($CT). Kiểm thêm:
+#   challenge chỉ dùng được một lần (chống phát lại chữ ký cũ);
+#   chữ ký bị sửa 1 byte cuối (giả thẻ giả) bị server phát hiện;
+#   mã thẻ không có trong CSDL thì không xin được challenge.
 Section 'Xác thực thẻ bằng RSA (luồng của app người dùng)'
 $s = Sign $id
 $v = Call POST "$Server/api/auth/verify" @{ cardId = $id; challenge = $s.Challenge; signature = $s.Signature }
@@ -90,6 +123,8 @@ $v = Call POST "$Server/api/auth/verify" @{ cardId = $id; challenge = $s.Challen
 Check 'Chữ ký bị sửa (thẻ giả) -> 401 BAD_SIGNATURE' ($v.Status -eq 401 -and $v.Json.code -eq 'BAD_SIGNATURE') $v.Text
 Expect 'Mã thẻ lạ -> 404' (Call POST "$Server/api/auth/challenge" @{ cardId = 'ZZ000000' }) 404
 
+# API của app với token thẻ: ghi nhật ký, lưu bản sao lưu. Token thẻ không được dùng cho API admin.
+# $vbk: một "bản sao lưu" giả, chỉ cần bắt đầu bằng 4 byte "VBK1" (56 42 4B 31) để qua bước kiểm định dạng của server.
 Section 'App: nhật ký, sao lưu'
 Expect 'Ghi nhật ký LOGIN' (Call POST "$Server/api/app/logs" @{ action = 'LOGIN'; result = 'OK' } $CT) 201
 Expect 'Action lạ -> 400' (Call POST "$Server/api/app/logs" @{ action = 'HACK'; result = 'OK' } $CT) 400
@@ -99,6 +134,8 @@ $bk = Call POST "$Server/api/app/backups" @{ data = [Convert]::ToBase64String($v
 Expect 'Lưu bản sao lưu VBK1' $bk 201
 Expect 'Dữ liệu không phải VBK1 -> 400' (Call POST "$Server/api/app/backups" @{ data = 'aGVsbG8=' } $CT) 400
 
+# Khoá khi thẻ có mặt: agent ghi lệnh lên thẻ trước, rồi web (ở đây là script) báo server với onCard = true.
+# Thẻ bị khoá vẫn ký được (thẻ thật) nhưng server từ chối cấp token.
 Section 'Khoá / mở khoá trên thẻ'
 $a = Call POST "$Agent/card/admin" @{ cardId = $id; action = 'LOCK' } $T
 Check 'Agent: ADMIN_CHALLENGE -> server -> ADMIN_AUTH -> khoá' ($a.Status -eq 200 -and $a.Json.stateName -eq 'ADMIN_LOCKED') $a.Text
@@ -114,6 +151,10 @@ $r = Call POST "$Server/api/cards/$id/unlock" @{ onCard = $true } $T
 Check 'CSDL: ACTIVE' ($r.Json.status -eq 'ACTIVE') $r.Text
 Expect 'Agent: mã thẻ không khớp thẻ đang cắm -> 409' (Call POST "$Agent/card/admin" @{ cardId = 'SC999999'; action = 'LOCK' } $T) 409
 
+# Khoá khi thẻ vắng (onCard = false): server chỉ đổi CSDL và ghi thao tác chờ.
+# Script đóng vai app ở lần kết nối sau: verify -> nhận token "pending" ($PT) -> xin phản hồi ADMIN_AUTH -> báo xong.
+# Challenge ở đây là 16 byte cố định vì không có thẻ thật tham gia; chỉ kiểm server trả phản hồi 16 byte (32 ký tự hex).
+# Cuối nhóm: mở khoá rồi khoá lại khi thẻ vẫn vắng thì hai thao tác chờ triệt tiêu nhau (pendingAction = NONE).
 Section 'Khoá khi thẻ không cắm (chờ đồng bộ)'
 $r = Call POST "$Server/api/cards/$id/lock" @{ onCard = $false } $T
 Check 'CSDL: LOCKED, chờ LOCK' ($r.Json.status -eq 'LOCKED' -and $r.Json.pendingAction -eq 'LOCK') $r.Text
@@ -132,6 +173,8 @@ Check 'Khoá lại trước khi kịp đồng bộ -> hai thao tác triệt tiê
 $r = Call POST "$Server/api/cards/$id/unlock" @{ onCard = $false } $T
 Expect 'Đồng bộ UNLOCK' (Call POST "$Server/api/cards/$id/pending/done" @{ action = 'UNLOCK'; cardState = 'ACTIVE' } $PT) 200
 
+# Thu hồi vĩnh viễn: sau REVOKE thẻ từ chối cả việc ký (SW 6985).
+# Phát hành thẻ thay thế nối với thẻ cũ; thẻ mới xem và tải được bản sao lưu của thẻ cũ để khôi phục két.
 Section 'Thu hồi và thẻ thay thế'
 $a = Call POST "$Agent/card/admin" @{ cardId = $id; action = 'REVOKE' } $T
 Check 'Agent thu hồi trên thẻ' ($a.Json.stateName -eq 'REVOKED') $a.Text
@@ -148,6 +191,8 @@ Check 'Thẻ mới thấy bản sao lưu của thẻ cũ' ($bl.Status -eq 200 -a
 $bget = Call GET "$Server/api/app/backups/$($bk.Json.id)" -token $v.Json.token
 Check 'Tải được dữ liệu sao lưu của thẻ cũ' ($bget.Status -eq 200 -and $bget.Json.data -eq [Convert]::ToBase64String($vbk)) $bget.Text
 
+# Mọi việc ở trên đều phải để lại dấu vết: thống kê đếm đúng, nhật ký của thẻ cũ có đủ các loại thao tác
+# (kể cả các lần thất bại, như RSA_AUTH/FAIL của chữ ký giả ở trên).
 Section 'Thống kê, nhật ký'
 $st = Call GET "$Server/api/stats" -token $T
 Check 'Thống kê có thẻ ACTIVE và REVOKED' ($st.Json.cards.byStatus.ACTIVE -ge 1 -and $st.Json.cards.byStatus.REVOKED -ge 1) $st.Text
@@ -160,5 +205,6 @@ foreach ($x in 'ISSUE/OK', 'RSA_AUTH/FAIL', 'LOCK/OK', 'UNLOCK/OK', 'REVOKE/OK',
 $det = Call GET "$Server/api/cards/$id" -token $T
 Check 'Chi tiết thẻ: thay bởi thẻ mới, có bản sao lưu' ($det.Json.replacedBy -eq $c2.Id -and $det.Json.backups.Count -ge 1) $det.Text
 
+# Mã thoát = số test lỗi: chạy trong CI hay script khác thì $LASTEXITCODE = 0 nghĩa là tất cả đạt.
 Write-Host "`n==== KẾT QUẢ: $script:pass đạt, $script:fail lỗi ====" -ForegroundColor $(if ($script:fail) { 'Red' } else { 'Green' })
 exit $script:fail

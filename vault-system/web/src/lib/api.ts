@@ -62,7 +62,7 @@ export interface DailyCount {
 }
 
 export interface Stats {
-  cards: { total: number; byStatus: Record<CardStatus, number>; pendingSync: number; pinBlocked: number }
+  cards: { total: number; byStatus: Record<CardStatus, number>; pendingSync: number; pinBlocked: number; pukBlocked: number }
   last24h: { events: number; rsaFail: number; pinFail: number; logins: number }
   daily: DailyCount[]
   recentLogs: LogEntry[]
@@ -178,6 +178,8 @@ export const api = {
   deletePending: (id: string) => request<{ ok: boolean }>('DELETE', `/cards/${id}`),
   cardAction: (id: string, action: 'lock' | 'unlock' | 'revoke', onCard: boolean, reason?: string) =>
     request<Card>('POST', `/cards/${id}/${action}`, { onCard, reason }),
+  /** Báo server: agent đã khôi phục xong thẻ (ADMIN_RECOVER). Server cập nhật trạng thái và ghi nhật ký. */
+  recovered: (id: string, reason: string) => request<Card>('POST', `/cards/${id}/recovered`, { reason }),
   logs: (params: Record<string, string | number | undefined>) => request<LogPage>('GET', `/logs${qs(params)}`),
 
   // Xác thực thẻ bằng RSA (API công khai, app người dùng cũng dùng)

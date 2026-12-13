@@ -220,8 +220,12 @@ class VaultCardClient(
     suspend fun adminChallenge(): ByteArray =
         requireOk(sendVault(INS_ADMIN_CHALLENGE, expectData = true), "ADMIN_CHALLENGE").data
 
-    suspend fun adminAuth(response: ByteArray) {
-        requireOk(sendVault(INS_ADMIN_AUTH, data = response), "ADMIN_AUTH")
+    /**
+     * ADMIN_AUTH với phạm vi quyền ở P1 (1 = chỉ khoá, 2 = chỉ mở khoá, 3 = chỉ thu hồi).
+     * Phản hồi server tính bằng khoá phạm vi, nên phiên admin này chỉ làm được đúng thao tác đang chờ.
+     */
+    suspend fun adminAuth(response: ByteArray, scope: Int) {
+        requireOk(sendVault(INS_ADMIN_AUTH, p1 = scope, data = response), "ADMIN_AUTH")
     }
 
     suspend fun adminLock(lock: Boolean) {

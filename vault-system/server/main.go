@@ -84,6 +84,8 @@ func (a *App) routes() http.Handler {
 	mux.Handle("POST /api/cards/{id}/lock", a.admin(a.handleCardAction("LOCK")))
 	mux.Handle("POST /api/cards/{id}/unlock", a.admin(a.handleCardAction("UNLOCK")))
 	mux.Handle("POST /api/cards/{id}/revoke", a.admin(a.handleCardAction("REVOKE")))
+	mux.Handle("POST /api/cards/{id}/recovery-blob", a.admin(a.handleRecoveryBlob))
+	mux.Handle("POST /api/cards/{id}/recovered", a.admin(a.handleRecovered))
 	mux.Handle("GET /api/logs", a.admin(a.handleListLogs))
 
 	// ---- Thẻ: xác thực RSA (công khai)
@@ -133,7 +135,7 @@ func (a *App) staticHandler() http.Handler {
 var userActions = map[string]bool{
 	"LOGIN": true, "PIN_FAIL": true, "PIN_BLOCKED": true, "PUK_UNBLOCK": true, "VIEW_PASSWORD": true,
 	"COPY_PASSWORD": true, "ADD_ENTRY": true, "EDIT_ENTRY": true, "DELETE_ENTRY": true, "CHANGE_PIN": true,
-	"BACKUP": true, "RESTORE": true, "LOGOUT": true, "CARD_DISABLED": true,
+	"BACKUP": true, "RESTORE": true, "LOGOUT": true, "CARD_DISABLED": true, "PUK_BLOCKED": true,
 }
 
 // audit ghi một dòng nhật ký. detail KHÔNG BAO GIỜ được chứa mật khẩu hay PIN.

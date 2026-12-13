@@ -65,9 +65,10 @@ public class CardAgent {
     // HexFormat.of(): đổi byte[] <-> chuỗi hex chữ thường ("a1b2..."). Mọi dữ liệu nhị phân
     // (challenge, chữ ký, adminKey, APDU) đi qua HTTP/JSON dưới dạng hex vì JSON không chứa được byte thô.
     static final HexFormat HEX = HexFormat.of();
-    // Tên trạng thái theo đúng thứ tự giá trị cardState trong applet: 00 = UNISSUED ... 05 = DISABLED.
+    // Tên trạng thái theo đúng thứ tự giá trị cardState trong applet: 00 = UNISSUED ... 06 = PUK_BLOCKED.
     // Web dùng tên này (stateName) thay vì số để hiển thị.
-    static final String[] STATE_NAMES = { "UNISSUED", "ACTIVE", "PIN_BLOCKED", "ADMIN_LOCKED", "REVOKED", "DISABLED" };
+    static final String[] STATE_NAMES = { "UNISSUED", "ACTIVE", "PIN_BLOCKED", "ADMIN_LOCKED", "REVOKED", "DISABLED",
+            "PUK_BLOCKED" };
 
     // ============================== Thành phần ==============================
     //   cards  : truy cập thẻ (mở kết nối, SELECT applet, chạy thao tác, đóng) - xem CardAccess.java
@@ -159,12 +160,13 @@ public class CardAgent {
             // nó chỉ chuyển tiếp cho server (ServerClient), server mới là bên kiểm.
             String token = bearer(ex);
             // Thao tác cần quyền admin: kiểm tra token TRƯỚC khi động vào thẻ
-            if ((route.equals("POST /card/issue") || route.equals("POST /card/admin")) && token == null) {
+            if ((route.equals("POST /card/issue") || route.equals("POST /card/admin") || route.equals("POST /card/recover"))
+                    && token == null) {
                 throw new AgentException(401, "NO_TOKEN", "Thiếu token admin - hãy đăng nhập web quản trị");
             }
             // Bảng định tuyến. Mỗi nhánh trả về một Map, được ghi thành JSON với mã 200.
             //   /health, /card          : web thăm dò mỗi 4 giây để hiện "Agent sẵn sàng / có thẻ"
-            //   /card/issue, /card/admin: cần token admin (đã kiểm ở trên)
+            //   /card/issue, /card/admin, /card/recover: cần token admin (đã kiểm ở trên)
             //   /card/sign              : không cần token - ký challenge là việc công khai, server tự kiểm chữ ký
             //   /dev/*                  : chỉ chạy khi --dev (mỗi hàm tự kiểm cờ dev)
             Object result = switch (route) {
@@ -173,6 +175,7 @@ public class CardAgent {
                 case "POST /card/issue" -> issue(body, token);
                 case "POST /card/sign" -> sign(body);
                 case "POST /card/admin" -> adminAction(body, token);
+                case "POST /card/recover" -> recover(body, token);
                 case "POST /dev/blank-card" -> blankCard();
                 case "POST /dev/session/open" -> openDevSession();
                 case "POST /dev/session/apdu" -> transmitDevApdu(body);
@@ -248,16 +251,20 @@ public class CardAgent {
                         "Thẻ đang cắm không phải thẻ trắng (trạng thái " + stateName(st.state()) + ", mã " + st.cardId() + ")");
             }
             List<String> steps = new ArrayList<>();
-            // Xin adminKey (16 byte) của thẻ này. Server tính HMAC-SHA256(khoá chủ, "VAULT-ADMIN-KEY" | cardId)
-            // và chỉ trả cho người có token admin. adminKey chỉ nằm trong biến này đến hết hàm, không ghi ra đâu.
-            byte[] adminKey = HEX.parseHex((String) server.post("/api/cards/" + cardId + "/issue-key", token, Map.of())
-                    .get("adminKey"));
-            steps.add("Lấy adminKey của thẻ từ server");
+            // Xin adminKey và recoveryKey (mỗi khoá 16 byte) của thẻ này. Server tính bằng HMAC-SHA256 từ hai
+            // khoá chủ khác nhau và chỉ trả cho người có token admin. Hai khoá chỉ nằm trong biến đến hết hàm,
+            // không ghi ra đâu.
+            Map<String, Object> keys = server.post("/api/cards/" + cardId + "/issue-key", token, Map.of());
+            byte[] adminKey = HEX.parseHex((String) keys.get("adminKey"));
+            byte[] recoveryKey = HEX.parseHex((String) keys.get("recoveryKey"));
+            steps.add("Lấy adminKey và recoveryKey của thẻ từ server");
 
-            // ISSUE: thẻ ghi mã thẻ, PIN, PUK, adminKey; tự sinh Master Key và cặp khoá RSA-2048.
+            // ISSUE: thẻ ghi mã thẻ, PIN, PUK, adminKey; tự sinh Master Key và cặp khoá RSA-2048; bọc Master Key
+            // bằng PIN, PUK và recoveryKey (thẻ không lưu recoveryKey).
             // Sinh khoá RSA là bước chậm nhất nên đo thời gian để hiện cho người xem.
             long t0 = System.currentTimeMillis();
-            check(vc.issue(cardId, pin, puk, adminKey), "ISSUE");
+            check(vc.issue(cardId, pin, puk, adminKey, recoveryKey), "ISSUE");
+            java.util.Arrays.fill(recoveryKey, (byte) 0);
             steps.add("ISSUE: thẻ sinh salt, Master Key và cặp khoá RSA-2048 (" + (System.currentTimeMillis() - t0) + " ms)");
             // ISSUE không mở phiên. SET_PROFILE / SET_AVATAR cần phiên PIN, nên xác thực PIN ban đầu trước.
             check(vc.verifyPin(pin), "VERIFY_PIN");
@@ -341,6 +348,45 @@ public class CardAgent {
         });
     }
 
+    /**
+     * POST /card/recover {cardId, newPin, newPuk, reason}
+     * Chủ thẻ quên cả PIN lẫn PUK: đặt PIN, PUK mới mà không mất dữ liệu. Chỉ làm tại quầy, thẻ cắm vào đầu đọc.
+     * Trong một kết nối: kiểm thẻ -> xin blob khôi phục từ server -> ADMIN_CHALLENGE / ADMIN_AUTH -> ADMIN_RECOVER.
+     *
+     * Agent không thấy recoveryKey: server gửi blob = AES(K_tran, recoveryKey), chỉ thẻ (có adminKey) giải mã được.
+     * Server ghi nhật ký RECOVER_KEY mỗi lần cấp blob; web gọi /recovered sau khi thẻ báo thành công.
+     */
+    Map<String, Object> recover(Map<String, Object> body, String token) {
+        String cardId = str(body, "cardId").toUpperCase();
+        String newPin = str(body, "newPin");
+        String newPuk = str(body, "newPuk");
+        String reason = str(body, "reason");
+        return cards.with(vc -> {
+            Status st = vc.getStatus();
+            if (!cardId.equals(st.cardId())) {
+                throw new AgentException(409, "WRONG_CARD", "Thẻ đang cắm là " + st.cardId() + ", không phải " + cardId);
+            }
+            // Kiểm trước để báo lỗi dễ hiểu (applet cũng tự chặn bằng 6985). Không xin blob khi thẻ không cần
+            // khôi phục, để nhật ký RECOVER_KEY không có những lần cấp khoá vô ích.
+            if (st.state() != VaultCard.STATE_PIN_BLOCKED && st.state() != VaultCard.STATE_PUK_BLOCKED) {
+                throw new AgentException(409, "NOT_BLOCKED",
+                        "Chỉ khôi phục thẻ đang khoá PIN hoặc khoá PUK (thẻ đang " + stateName(st.state()) + ")");
+            }
+            // 1. Xin blob trước khi xin challenge: challenge chỉ sống đến lệnh APDU kế tiếp, còn gọi HTTP
+            //    ở giữa thì không sao, miễn là không có APDU nào chen vào.
+            byte[] blob = HEX.parseHex((String) server.post("/api/cards/" + cardId + "/recovery-blob", token,
+                    Json.obj("reason", reason)).get("blob"));
+            // 2. Xác thực admin, giống adminAction.
+            byte[] ch = check(vc.adminChallenge(), "ADMIN_CHALLENGE").data();
+            String resp = (String) server.post("/api/cards/" + cardId + "/admin-response", token,
+                    Json.obj("challenge", HEX.formatHex(ch))).get("response");
+            check(vc.adminAuth(HEX.parseHex(resp)), "ADMIN_AUTH");
+            // 3. Thẻ gỡ Master Key bằng recoveryKey, kiểm tra, rồi bọc lại bằng PIN và PUK mới.
+            check(vc.adminRecover(blob, newPin, newPuk), "ADMIN_RECOVER");
+            return statusJson(vc.getStatus());
+        });
+    }
+
     // ------------------------------------------------------------------ chế độ dev
 
     /** POST /dev/blank-card: nạp lại applet trên simulator = cắm một thẻ trắng mới (chỉ chế độ dev). */
@@ -405,7 +451,8 @@ public class CardAgent {
             case 0x6985 -> "sai trạng thái thẻ hoặc sai thứ tự lệnh";
             case 0x6A80 -> "dữ liệu sai định dạng (PIN 6-12 ký tự, PUK 8 chữ số, mã thẻ 8 ký tự A-Z 0-9...)";
             case 0x6700 -> "sai độ dài dữ liệu";
-            case 0x6D00 -> "applet không hỗ trợ lệnh";
+            case 0x6D00 -> "applet không hỗ trợ lệnh (thẻ cài applet cũ?)";
+            case 0x6300 -> "khoá khôi phục không khớp (thẻ phát hành bằng khoá chủ khác, hoặc trước khi có tính năng khôi phục)";
             default -> (r.sw() & 0xFFF0) == 0x63C0 ? "sai mã, còn " + (r.sw() & 0x0F) + " lần" : "lỗi";
         };
         throw new AgentException(422, "CARD_SW", cmd + " thất bại: " + why + String.format(" (SW %04X)", r.sw()), r.sw());

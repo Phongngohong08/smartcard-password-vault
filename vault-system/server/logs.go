@@ -155,10 +155,11 @@ func (a *App) handleStats(w http.ResponseWriter, r *http.Request, _ *Claims) err
 	}
 	rows.Close()
 
-	var pendingSync, pinBlocked int
+	var pendingSync, pinBlocked, pukBlocked int
 	if err := a.db.QueryRowContext(ctx, `SELECT
 			COALESCE(SUM(pending_action <> 'NONE'), 0),
-			COALESCE(SUM(card_state = 'PIN_BLOCKED'), 0) FROM cards`).Scan(&pendingSync, &pinBlocked); err != nil {
+			COALESCE(SUM(card_state = 'PIN_BLOCKED'), 0),
+			COALESCE(SUM(card_state = 'PUK_BLOCKED'), 0) FROM cards`).Scan(&pendingSync, &pinBlocked, &pukBlocked); err != nil {
 		return err
 	}
 
@@ -207,7 +208,7 @@ func (a *App) handleStats(w http.ResponseWriter, r *http.Request, _ *Claims) err
 		return err
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"cards":       map[string]any{"total": total, "byStatus": cards, "pendingSync": pendingSync, "pinBlocked": pinBlocked},
+		"cards":       map[string]any{"total": total, "byStatus": cards, "pendingSync": pendingSync, "pinBlocked": pinBlocked, "pukBlocked": pukBlocked},
 		"last24h":     map[string]int{"events": events, "rsaFail": rsaFail, "pinFail": pinFail, "logins": logins},
 		"daily":       days,
 		"recentLogs":  recent.Items,

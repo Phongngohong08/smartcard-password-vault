@@ -54,6 +54,24 @@ function Check($name, $ok, $detail = '') {
 function Expect($name, $r, $status) { Check $name ($r.Status -eq $status) "HTTP $($r.Status) $($r.Text)" }
 function Section($s) { Write-Host "`n--- $s" -ForegroundColor Cyan }
 
+# Gửi 1 APDU (hex) qua phiên dev của agent (/dev/session/apdu, giống App Android trên emulator).
+# Trả về chuỗi hex: dữ liệu + 2 byte SW cuối. Phải mở phiên (/dev/session/open) trước, đóng sau khi xong.
+function Apdu($hex) { (Call POST "$Agent/dev/session/apdu" @{ apdu = $hex }).Json.response }
+# SW (4 ký tự hex cuối, viết hoa) của một APDU.
+function Sw($hex) { (Apdu $hex).ToUpper() | ForEach-Object { $_.Substring($_.Length - 4) } }
+
+# Đóng vai app đồng bộ thao tác chờ trên thẻ (VaultRepository.syncPendingAction):
+# ADMIN_CHALLENGE (80 70) -> server /pending/response -> ADMIN_AUTH (80 71, P1 = phạm vi server trả về).
+# $p1: P1 gửi kèm ADMIN_AUTH; mặc định đúng phạm vi server trả, truyền số khác để thử lạm dụng.
+# Trả { Pending = response của server; Sw = SW của ADMIN_AUTH }.
+function PendingAuth($cardId, $token, $p1 = $null) {
+    $ch = Apdu '8070000010'
+    $pr = Call POST "$Server/api/cards/$cardId/pending/response" @{ challenge = $ch.Substring(0, 32) } $token
+    if ($null -eq $p1) { $p1 = [int]$pr.Json.scope }
+    $sw = Sw ('8071{0:X2}0010{1}' -f $p1, $pr.Json.response)
+    [pscustomobject]@{ Pending = $pr; Sw = $sw }
+}
+
 # Xác thực thẻ bằng RSA: xin challenge từ server, nhờ agent cho thẻ ký. Trả cả challenge lẫn chữ ký
 # để test gửi tiếp lên /api/auth/verify hoặc /activate (và cố ý sửa chữ ký để giả thẻ giả).
 function Sign($cardId, $tokenForLog) {
@@ -152,9 +170,12 @@ Check 'CSDL: ACTIVE' ($r.Json.status -eq 'ACTIVE') $r.Text
 Expect 'Agent: mã thẻ không khớp thẻ đang cắm -> 409' (Call POST "$Agent/card/admin" @{ cardId = 'SC999999'; action = 'LOCK' } $T) 409
 
 # Khoá khi thẻ vắng (onCard = false): server chỉ đổi CSDL và ghi thao tác chờ.
-# Script đóng vai app ở lần kết nối sau: verify -> nhận token "pending" ($PT) -> xin phản hồi ADMIN_AUTH -> báo xong.
-# Challenge ở đây là 16 byte cố định vì không có thẻ thật tham gia; chỉ kiểm server trả phản hồi 16 byte (32 ký tự hex).
+# Script đóng vai app ở lần kết nối sau: verify -> nhận token "pending" ($PT) -> đồng bộ thật trên thẻ qua phiên dev
+# -> báo xong. Token pending nằm trong tay app (người dùng), nên phản hồi server trả về chỉ được mở đúng thao tác
+# đang chờ: server tính bằng khoá phạm vi, thẻ chỉ cho phiên admin đó làm đúng một việc. Kiểm các đường lạm dụng:
+#   xin toàn quyền (P1 = 0) bằng phản hồi đó -> 6982; đang chờ KHOÁ mà gửi lệnh MỞ KHOÁ hay THU HỒI -> 6982.
 # Cuối nhóm: mở khoá rồi khoá lại khi thẻ vẫn vắng thì hai thao tác chờ triệt tiêu nhau (pendingAction = NONE).
+#   APDU ADMIN_LOCK khoá / mở khoá : 80 72 01 00 / 80 72 00 00 ; REVOKE : 80 73 00 00 ; GET_STATUS : 80 11 00 00 0B
 Section 'Khoá khi thẻ không cắm (chờ đồng bộ)'
 $r = Call POST "$Server/api/cards/$id/lock" @{ onCard = $false } $T
 Check 'CSDL: LOCKED, chờ LOCK' ($r.Json.status -eq 'LOCKED' -and $r.Json.pendingAction -eq 'LOCK') $r.Text
@@ -162,16 +183,72 @@ $s = Sign $id
 $v = Call POST "$Server/api/auth/verify" @{ cardId = $id; challenge = $s.Challenge; signature = $s.Signature }
 Check 'Thẻ kết nối: 403 kèm token "pending" để đồng bộ' ($v.Status -eq 403 -and $v.Json.pendingAction -eq 'LOCK' -and $v.Json.token) $v.Text
 $PT = $v.Json.token
-$pr = Call POST "$Server/api/cards/$id/pending/response" @{ challenge = '00112233445566778899aabbccddeeff' } $PT
-Check 'Server trả phản hồi ADMIN_AUTH cho thao tác chờ' ($pr.Status -eq 200 -and $pr.Json.action -eq 'LOCK' -and $pr.Json.response.Length -eq 32) $pr.Text
 Expect 'Token pending không ghi được nhật ký app -> 403' (Call POST "$Server/api/app/logs" @{ action = 'LOGIN'; result = 'OK' } $PT) 403
+$null = Call POST "$Agent/dev/session/open"
+$pa = PendingAuth $id $PT 0
+Check 'Server trả phản hồi kèm phạm vi 1 (chỉ khoá)' ($pa.Pending.Status -eq 200 -and $pa.Pending.Json.action -eq 'LOCK' -and $pa.Pending.Json.scope -eq 1) $pa.Pending.Text
+Check 'Dùng phản hồi đó xin toàn quyền admin (P1 = 0) -> 6982' ($pa.Sw -eq '6982') $pa.Sw
+$pa = PendingAuth $id $PT
+Check 'ADMIN_AUTH đúng phạm vi khoá -> 9000' ($pa.Sw -eq '9000') $pa.Sw
+$sw = @((Sw '80720000'), (Sw '80730000'))
+Check 'Phiên phạm vi khoá: mở khoá và thu hồi đều bị từ chối (6982)' (($sw -join ',') -eq '6982,6982') ($sw -join ',')
+Check 'Phiên phạm vi khoá: khoá được (9000)' ((Sw '80720100') -eq '9000')
+$st = Apdu '801100000B'
+Check 'Thẻ ở trạng thái Admin khoá (03)' ($st.StartsWith('03')) $st
+$null = Call POST "$Agent/dev/session/close"
 Expect 'Báo đã đồng bộ' (Call POST "$Server/api/cards/$id/pending/done" @{ action = 'LOCK'; cardState = 'ADMIN_LOCKED' } $PT) 200
 $r = Call POST "$Server/api/cards/$id/unlock" @{ onCard = $false } $T
 Check 'Mở khoá khi thẻ không cắm -> chờ UNLOCK' ($r.Json.pendingAction -eq 'UNLOCK') $r.Text
 $r = Call POST "$Server/api/cards/$id/lock" @{ onCard = $false } $T
 Check 'Khoá lại trước khi kịp đồng bộ -> hai thao tác triệt tiêu' ($r.Json.pendingAction -eq 'NONE') $r.Text
 $r = Call POST "$Server/api/cards/$id/unlock" @{ onCard = $false } $T
+$null = Call POST "$Agent/dev/session/open"
+$pa = PendingAuth $id $PT
+Check 'Đồng bộ UNLOCK: phạm vi 2, ADMIN_AUTH 9000' ($pa.Pending.Json.scope -eq 2 -and $pa.Sw -eq '9000') "$($pa.Pending.Text) $($pa.Sw)"
+$sw = @((Sw '80730000'), (Sw '80720000'))
+Check 'Phiên phạm vi mở khoá: thu hồi bị từ chối, mở khoá được' (($sw -join ',') -eq '6982,9000') ($sw -join ',')
+$null = Call POST "$Agent/dev/session/close"
 Expect 'Đồng bộ UNLOCK' (Call POST "$Server/api/cards/$id/pending/done" @{ action = 'UNLOCK'; cardState = 'ACTIVE' } $PT) 200
+Expect 'Hết thao tác chờ: server không trả phản hồi nữa -> 409' (Call POST "$Server/api/cards/$id/pending/response" @{ challenge = '00112233445566778899aabbccddeeff' } $PT) 409
+
+# Khôi phục khi chủ thẻ quên cả PIN lẫn PUK. Script đóng vai chủ thẻ nhập sai bằng phiên dev của agent:
+# sai PIN 3 lần, sai PUK 5 lần -> thẻ Khoá PUK.
+# Sau đó đóng vai admin tại quầy: agent xin blob khôi phục từ server, xác thực admin, gửi ADMIN_RECOVER.
+#   APDU VERIFY_PIN "000000"                      : 80 20 00 00 06 303030303030
+#   APDU UNBLOCK_PUK "00000000", PIN mới "654321" : 80 22 00 00 10 08 3030303030303030 06 363534333231
+Section 'Khôi phục khi quên cả PIN lẫn PUK'
+Expect 'Agent khôi phục không có token -> 401' (Call POST "$Agent/card/recover" @{ cardId = $id; newPin = '246810'; newPuk = '13572468'; reason = 'x' }) 401
+$a = Call POST "$Agent/card/recover" @{ cardId = $id; newPin = '246810'; newPuk = '13572468'; reason = 'Thử' } $T
+Check 'Thẻ đang Hoạt động -> 409 NOT_BLOCKED (không xin khoá)' ($a.Status -eq 409 -and $a.Json.code -eq 'NOT_BLOCKED') $a.Text
+$null = Call POST "$Agent/dev/session/open"
+$sw = @(1..3 | ForEach-Object { Apdu '8020000006303030303030' })
+Check 'Sai PIN 3 lần -> 63C2, 63C1, 6983' (($sw -join ',') -eq '63C2,63C1,6983') ($sw -join ',')
+$a = Call POST "$Agent/dev/session/close"
+$a = Call POST "$Agent/card/recover" @{ cardId = $id; newPin = '246810'; newPuk = '13572468'; reason = '' } $T
+Check 'Thiếu lý do -> 400' ($a.Status -eq 400) $a.Text
+$null = Call POST "$Agent/dev/session/open"
+$sw = @(1..5 | ForEach-Object { Apdu '802200001008303030303030303006363534333231' })
+Check 'Sai PUK 5 lần -> lần cuối 6983' ($sw[4] -eq '6983') ($sw -join ',')
+$null = Call POST "$Agent/dev/session/close"
+$cs = Call GET "$Agent/card"
+Check 'Thẻ chuyển sang Khoá PUK (06), không phải Vô hiệu' ($cs.Json.stateName -eq 'PUK_BLOCKED') $cs.Text
+$s = Sign $id
+$v = Call POST "$Server/api/auth/verify" @{ cardId = $id; challenge = $s.Challenge; signature = $s.Signature }
+Check 'Thẻ Khoá PUK vẫn ký RSA được, nhận token thẻ' ($v.Status -eq 200 -and $v.Json.token) $v.Text
+Expect 'App báo trạng thái PUK_BLOCKED' (Call POST "$Server/api/app/state" @{ cardState = 'PUK_BLOCKED' } $v.Json.token) 200
+Expect 'App ghi nhật ký PUK_BLOCKED' (Call POST "$Server/api/app/logs" @{ action = 'PUK_BLOCKED'; result = 'FAIL' } $v.Json.token) 201
+Expect 'Token thẻ không xin được blob khôi phục -> 401' (Call POST "$Server/api/cards/$id/recovery-blob" @{ reason = 'x' } $v.Json.token) 401
+$a = Call POST "$Agent/card/recover" @{ cardId = $id; newPin = '246810'; newPuk = '13572468'; reason = 'Quên PIN và PUK, đã đối chiếu CCCD' } $T
+Check 'Agent: blob từ server -> ADMIN_AUTH -> ADMIN_RECOVER -> Hoạt động, PIN 3 lượt, PUK 5 lượt' `
+    ($a.Status -eq 200 -and $a.Json.stateName -eq 'ACTIVE' -and $a.Json.pinTriesLeft -eq 3 -and $a.Json.pukTriesLeft -eq 5) $a.Text
+$r = Call POST "$Server/api/cards/$id/recovered" @{ reason = 'Quên PIN và PUK, đã đối chiếu CCCD' } $T
+Check 'CSDL: card_state = ACTIVE' ($r.Status -eq 200 -and $r.Json.cardState -eq 'ACTIVE') $r.Text
+$null = Call POST "$Agent/dev/session/open"
+$sw = @((Apdu '8020000006313233343536'), (Apdu '8020000006323436383130'))
+Check 'PIN cũ bị từ chối (63C2), PIN mới đăng nhập được (9000)' (($sw -join ',') -eq '63C2,9000') ($sw -join ',')
+$null = Call POST "$Agent/dev/session/close"
+$lg = Call GET "$Server/api/logs?cardId=$id&action=RECOVER_KEY&size=10" -token $T
+Check 'Nhật ký có RECOVER_KEY kèm lý do' (@($lg.Json.items | Where-Object { $_.detail -like '*CCCD*' }).Count -ge 1) $lg.Text
 
 # Thu hồi vĩnh viễn: sau REVOKE thẻ từ chối cả việc ký (SW 6985).
 # Phát hành thẻ thay thế nối với thẻ cũ; thẻ mới xem và tải được bản sao lưu của thẻ cũ để khôi phục két.

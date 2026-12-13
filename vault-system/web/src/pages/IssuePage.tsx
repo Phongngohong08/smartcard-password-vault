@@ -4,7 +4,7 @@ import { IconCard, IconCheck, IconRefresh, IconSpinner, IconX } from '../compone
 import { Alert, Field } from '../components/ui'
 import { agent, AgentError, useAgent } from '../lib/agent'
 import { api, ApiError, type Card } from '../lib/api'
-import { CARD_STATE_LABEL, fmtBytes, utf8Len } from '../lib/format'
+import { CARD_STATE_LABEL, fmtBytes, randomPuk, utf8Len } from '../lib/format'
 
 type StepState = 'wait' | 'run' | 'done' | 'fail'
 
@@ -47,17 +47,6 @@ function validate(f: Form): Partial<Record<keyof Form, string>> {
   if (f.pin2 !== f.pin) e.pin2 = 'Không khớp với PIN'
   if (!/^[0-9]{8}$/.test(f.puk)) e.puk = 'Đúng 8 chữ số'
   return e
-}
-
-/** PUK 8 chữ số ngẫu nhiên, không thiên lệch (bỏ byte ≥ 250). */
-function randomPuk(): string {
-  let s = ''
-  const buf = new Uint8Array(32)
-  while (s.length < 8) {
-    crypto.getRandomValues(buf)
-    for (const b of buf) if (b < 250 && s.length < 8) s += String(b % 10)
-  }
-  return s
 }
 
 /** Cắt ảnh vuông, thu về 64x64 JPEG ≤ 3 072 byte (16 khối x 192 byte trên thẻ). */
@@ -238,7 +227,7 @@ export default function IssuePage() {
           <div className="secret-box">{form.puk}</div>
           <p className="ink-2" style={{ marginTop: 10 }}>
             Giao PUK cho chủ thẻ ngay bây giờ (in hoặc chép tay). Hệ thống <strong>không lưu PUK</strong> - chỉ thẻ biết nó.
-            Mất PUK mà khoá PIN thì phải thu hồi thẻ.
+            Quên cả PIN lẫn PUK thì chủ thẻ mang thẻ tới quầy để admin khôi phục (dữ liệu không mất).
           </p>
           <StepList steps={steps} notes={stepNotes} />
           <div className="btn-row" style={{ marginTop: 16 }}>

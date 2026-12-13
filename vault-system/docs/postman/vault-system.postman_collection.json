@@ -1,0 +1,717 @@
+{
+  "info": {
+    "name": "Vault system",
+    "description": "API của Vault server (:8080) và Card Agent (:8765).\n\nCách dùng: chạy `.\\scripts\\start-dev.ps1 -Dev`, gọi **2. Admin > Đăng nhập** trước (token tự lưu vào biến `adminToken`). Các request khác tự dùng token đó.\n\nCác request có tiền tố [Agent] gọi Card Agent, cần simulator đang chạy và Eclipse đã Disconnect.\n\nBiến của collection (tab Variables) được các script tự điền: adminToken, cardToken, cardId, challenge, signature, modulusHex, exponentHex, backupId, pendingAction.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "{{adminToken}}", "type": "string" }]
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://127.0.0.1:8080" },
+    { "key": "agentUrl", "value": "http://127.0.0.1:8765" },
+    { "key": "adminUser", "value": "admin" },
+    { "key": "adminPassword", "value": "admin123" },
+    { "key": "adminToken", "value": "" },
+    { "key": "cardToken", "value": "" },
+    { "key": "cardId", "value": "SC000001" },
+    { "key": "pin", "value": "123456" },
+    { "key": "puk", "value": "12345678" },
+    { "key": "challenge", "value": "" },
+    { "key": "signature", "value": "" },
+    { "key": "modulusHex", "value": "" },
+    { "key": "exponentHex", "value": "" },
+    { "key": "backupId", "value": "1" },
+    { "key": "pendingAction", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "1. Kiểm tra",
+      "item": [
+        {
+          "name": "Server health",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{baseUrl}}/api/health"
+          }
+        },
+        {
+          "name": "[Agent] Health",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{agentUrl}}/health",
+            "description": "Trả phiên bản agent, đầu đọc đang dùng và agent có chạy với --dev không."
+          }
+        },
+        {
+          "name": "[Agent] Thẻ đang cắm",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{agentUrl}}/card",
+            "description": "Trạng thái và mã của thẻ trên simulator / đầu đọc."
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Admin - tài khoản",
+      "item": [
+        {
+          "name": "Đăng nhập",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.token) {",
+                  "    pm.collectionVariables.set('adminToken', j.token);",
+                  "    console.log('Đã lưu adminToken, hết hạn lúc', j.expiresAt);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{adminUser}}\",\n  \"password\": \"{{adminPassword}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/admin/login",
+            "description": "Lưu token vào biến adminToken. Token sống 8 giờ."
+          }
+        },
+        {
+          "name": "Tôi là ai",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/admin/me"
+          }
+        },
+        {
+          "name": "Đổi mật khẩu",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"oldPassword\": \"admin123\",\n  \"newPassword\": \"mat-khau-moi\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/admin/password",
+            "description": "Đổi mật khẩu THẬT của tài khoản đang đăng nhập. Mật khẩu mới tối thiểu 8 ký tự. Đổi xong nhớ sửa biến adminPassword."
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Admin - xem dữ liệu",
+      "item": [
+        {
+          "name": "Thống kê tổng quan",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/stats"
+          }
+        },
+        {
+          "name": "Danh sách thẻ",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/api/cards?status=ACTIVE&q=",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "cards"],
+              "query": [
+                { "key": "status", "value": "ACTIVE", "description": "PENDING | ACTIVE | LOCKED | REVOKED", "disabled": true },
+                { "key": "q", "value": "", "description": "Tìm theo mã thẻ, tên hoặc email chủ thẻ", "disabled": true }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Chi tiết thẻ",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/cards/{{cardId}}",
+            "description": "Thông tin thẻ, khoá công khai, 30 dòng nhật ký gần nhất và các bản sao lưu."
+          }
+        },
+        {
+          "name": "Nhật ký",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/api/logs?page=1&size=50",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "logs"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "size", "value": "50", "description": "Tối đa 200" },
+                { "key": "cardId", "value": "{{cardId}}", "disabled": true },
+                { "key": "action", "value": "LOGIN", "description": "VD: LOGIN, RSA_AUTH, ISSUE, LOCK, BACKUP...", "disabled": true },
+                { "key": "result", "value": "FAIL", "description": "OK | FAIL", "disabled": true },
+                { "key": "actor", "value": "admin", "disabled": true },
+                { "key": "from", "value": "2026-12-01", "disabled": true },
+                { "key": "to", "value": "2026-12-31", "disabled": true }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Phát hành thẻ (chạy theo thứ tự)",
+      "description": "Giống trang Phát hành thẻ trên web. Agent phải chạy với -Dev để nạp thẻ trắng.",
+      "item": [
+        {
+          "name": "1) Gợi ý mã thẻ tiếp theo",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.cardId) pm.collectionVariables.set('cardId', j.cardId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/cards/next-id",
+            "description": "Lưu mã gợi ý vào biến cardId."
+          }
+        },
+        {
+          "name": "2) [Agent] Nạp thẻ trắng (dev)",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "url": "{{agentUrl}}/dev/blank-card",
+            "description": "XOÁ thẻ đang có trên simulator và cài lại applet. Chỉ chạy khi agent có --dev."
+          }
+        },
+        {
+          "name": "3) [Agent] Phát hành (ISSUE)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.modulusHex) {",
+                  "    pm.collectionVariables.set('modulusHex', j.modulusHex);",
+                  "    pm.collectionVariables.set('exponentHex', j.exponentHex);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cardId\": \"{{cardId}}\",\n  \"pin\": \"{{pin}}\",\n  \"puk\": \"{{puk}}\",\n  \"profile\": {\n    \"name\": \"Nguyen Van A\",\n    \"dob\": \"2000-01-01\",\n    \"email\": \"a@example.com\",\n    \"phone\": \"0900000000\"\n  }\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{agentUrl}}/card/issue",
+            "description": "Cần token admin (agent chuyển cho server để lấy adminKey). Thẻ phải là thẻ trắng. Lưu modulusHex, exponentHex. Có thể thêm \"avatarBase64\" (tối đa 3 072 byte)."
+          }
+        },
+        {
+          "name": "4) Đăng ký thẻ (PENDING)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cardId\": \"{{cardId}}\",\n  \"ownerName\": \"Nguyen Van A\",\n  \"ownerEmail\": \"a@example.com\",\n  \"ownerPhone\": \"0900000000\",\n  \"modulusHex\": \"{{modulusHex}}\",\n  \"exponentHex\": \"{{exponentHex}}\",\n  \"replacesCardId\": \"\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/cards",
+            "description": "Lưu khoá công khai của thẻ. replacesCardId: mã thẻ cũ nếu đây là thẻ thay thế."
+          }
+        },
+        {
+          "name": "5) Xin challenge",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.challenge) pm.collectionVariables.set('challenge', j.challenge);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cardId\": \"{{cardId}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/auth/challenge",
+            "description": "Challenge 32 byte, dùng 1 lần, hết hạn sau 2 phút: làm bước 6 và 7 ngay."
+          }
+        },
+        {
+          "name": "6) [Agent] Thẻ ký challenge",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.signature) pm.collectionVariables.set('signature', j.signature);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"challenge\": \"{{challenge}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{agentUrl}}/card/sign"
+          }
+        },
+        {
+          "name": "7) Kích hoạt thẻ",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"challenge\": \"{{challenge}}\",\n  \"signature\": \"{{signature}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/cards/{{cardId}}/activate",
+            "description": "Server kiểm chữ ký bằng khoá vừa đăng ký. Đúng thì thẻ chuyển ACTIVE."
+          }
+        },
+        {
+          "name": "Xoá thẻ đang PENDING",
+          "request": {
+            "method": "DELETE",
+            "url": "{{baseUrl}}/api/cards/{{cardId}}",
+            "description": "Chỉ xoá được thẻ chưa kích hoạt (phát hành dở)."
+          }
+        },
+        {
+          "name": "Lấy adminKey và recoveryKey của thẻ",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/cards/{{cardId}}/issue-key",
+            "description": "Agent tự gọi trong bước 3. Trả adminKey và recoveryKey (khoá bọc Master Key để admin khôi phục thẻ khi chủ thẻ quên cả PIN lẫn PUK). Chỉ trả cho mã thẻ chưa dùng hoặc đang PENDING."
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Khoá / mở khoá / thu hồi",
+      "item": [
+        {
+          "name": "[Agent] Thao tác trên thẻ đang cắm",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cardId\": \"{{cardId}}\",\n  \"action\": \"LOCK\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{agentUrl}}/card/admin",
+            "description": "action: LOCK | UNLOCK | REVOKE. Agent làm ADMIN_CHALLENGE -> nhờ server tính phản hồi -> ADMIN_AUTH -> thao tác. Chỉ đổi thẻ; sau đó gọi request server tương ứng với onCard = true để cập nhật CSDL (web làm như vậy)."
+          }
+        },
+        {
+          "name": "Khoá thẻ",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"onCard\": false,\n  \"reason\": \"Thử từ Postman\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/cards/{{cardId}}/lock",
+            "description": "onCard = false: chỉ cập nhật CSDL, thao tác chờ đồng bộ lên thẻ lần sau thẻ kết nối. onCard = true: đã làm trên thẻ qua agent."
+          }
+        },
+        {
+          "name": "Mở khoá thẻ",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"onCard\": false,\n  \"reason\": \"\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/cards/{{cardId}}/unlock"
+          }
+        },
+        {
+          "name": "Thu hồi thẻ",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"onCard\": false,\n  \"reason\": \"Mất thẻ\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/cards/{{cardId}}/revoke",
+            "description": "Không làm lại được: thẻ đã thu hồi không mở lại được."
+          }
+        },
+        {
+          "name": "Tính phản hồi ADMIN_CHALLENGE",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"challenge\": \"00112233445566778899aabbccddeeff\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/cards/{{cardId}}/admin-response",
+            "description": "Agent tự gọi. challenge là 16 byte hex do thẻ sinh. Phản hồi toàn quyền (ADMIN_AUTH P1 = 0), chỉ cấp cho token admin."
+          }
+        }
+      ]
+    },
+    {
+      "name": "5b. Khôi phục thẻ khi quên cả PIN lẫn PUK",
+      "description": "Thẻ phải đang Khoá PIN (02) hoặc Khoá PUK (06) và đang cắm. Web làm [Agent] Khôi phục rồi Báo đã khôi phục. Lý do bắt buộc, ghi vào nhật ký.",
+      "item": [
+        {
+          "name": "[Agent] Khôi phục thẻ đang cắm",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cardId\": \"{{cardId}}\",\n  \"newPin\": \"246810\",\n  \"newPuk\": \"13572468\",\n  \"reason\": \"Quên PIN và PUK, đã đối chiếu CCCD\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{agentUrl}}/card/recover",
+            "description": "Agent xin blob khôi phục từ server, xác thực admin toàn quyền rồi gửi ADMIN_RECOVER với PIN, PUK mới. Dữ liệu trong két còn nguyên. Thẻ đang Hoạt động -> 409 NOT_BLOCKED; sai recoveryKey -> thẻ trả 6300, không đổi gì."
+          }
+        },
+        {
+          "name": "Xin blob khôi phục",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Quên PIN và PUK, đã đối chiếu CCCD\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/cards/{{cardId}}/recovery-blob",
+            "description": "Agent tự gọi. Trả blob = AES(K_tran, recoveryKey), K_tran = SHA256(\"VAULT-RECOV-TRAN\" | adminKey)[0..15]. Chỉ cho thẻ ACTIVE trên server, lý do 1-120 ký tự. Ghi nhật ký RECOVER_KEY."
+          }
+        },
+        {
+          "name": "Báo đã khôi phục",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Quên PIN và PUK, đã đối chiếu CCCD\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/cards/{{cardId}}/recovered",
+            "description": "Gọi sau khi agent khôi phục xong: card_state = ACTIVE, ghi nhật ký RECOVER."
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Thẻ đăng nhập (như App Android)",
+      "description": "Chạy 1 -> 2 -> 3 để có cardToken (sống 30 phút), rồi gọi các request còn lại.",
+      "auth": {
+        "type": "bearer",
+        "bearer": [{ "key": "token", "value": "{{cardToken}}", "type": "string" }]
+      },
+      "item": [
+        {
+          "name": "1) Xin challenge",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.challenge) pm.collectionVariables.set('challenge', j.challenge);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cardId\": \"{{cardId}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/auth/challenge"
+          }
+        },
+        {
+          "name": "2) [Agent] Thẻ ký challenge",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.signature) pm.collectionVariables.set('signature', j.signature);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"challenge\": \"{{challenge}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{agentUrl}}/card/sign"
+          }
+        },
+        {
+          "name": "3) Xác thực RSA, lấy token thẻ",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.token) {",
+                  "    pm.collectionVariables.set('cardToken', j.token);",
+                  "    console.log('Đã lưu cardToken, pendingAction =', j.pendingAction);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cardId\": \"{{cardId}}\",\n  \"challenge\": \"{{challenge}}\",\n  \"signature\": \"{{signature}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/auth/verify",
+            "description": "Thẻ ACTIVE: 200 + token đầy đủ. Thẻ LOCKED / REVOKED có thao tác chờ: 403 + token hạn chế (scope pending), chỉ dùng được cho mục Đồng bộ thao tác chờ."
+          }
+        },
+        {
+          "name": "Ghi nhật ký",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"LOGIN\",\n  \"result\": \"OK\",\n  \"detail\": \"Thử từ Postman\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/app/logs",
+            "description": "action: LOGIN, PIN_FAIL, PIN_BLOCKED, PUK_UNBLOCK, VIEW_PASSWORD, COPY_PASSWORD, ADD_ENTRY, EDIT_ENTRY, DELETE_ENTRY, CHANGE_PIN, BACKUP, RESTORE, LOGOUT, CARD_DISABLED, PUK_BLOCKED. result: OK | FAIL."
+          }
+        },
+        {
+          "name": "Báo trạng thái thẻ",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cardState\": \"ACTIVE\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/app/state",
+            "description": "cardState: ACTIVE | PIN_BLOCKED | PUK_BLOCKED | ADMIN_LOCKED | REVOKED | DISABLED."
+          }
+        },
+        {
+          "name": "Danh sách bản sao lưu",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/app/backups",
+            "description": "Bản sao lưu của thẻ này và của thẻ cũ mà nó thay thế."
+          }
+        },
+        {
+          "name": "Tạo bản sao lưu",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.id) pm.collectionVariables.set('backupId', j.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"<base64 của file VBK1 do thẻ xuất ra>\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/app/backups",
+            "description": "data phải là file VBK1 thật (bắt đầu bằng \"VBK1\", tối đa 64 KB), lấy từ app hoặc từ request Tải bản sao lưu. Lưu id vào biến backupId."
+          }
+        },
+        {
+          "name": "Tải bản sao lưu",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/app/backups/{{backupId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "7. Đồng bộ thao tác chờ (thẻ bị khoá / thu hồi)",
+      "description": "Dùng token hạn chế mà bước 3 của mục 6 trả về khi thẻ có pendingAction. Request thứ nhất cần challenge 16 byte do thẻ sinh (ADMIN_CHALLENGE), nên thường chỉ app gọi.",
+      "auth": {
+        "type": "bearer",
+        "bearer": [{ "key": "token", "value": "{{cardToken}}", "type": "string" }]
+      },
+      "item": [
+        {
+          "name": "Xin phản hồi cho thao tác chờ",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.action) pm.collectionVariables.set('pendingAction', j.action);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"challenge\": \"00112233445566778899aabbccddeeff\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/cards/{{cardId}}/pending/response",
+            "description": "Trả {action, scope, response}. scope: 1 LOCK, 2 UNLOCK, 3 REVOKE. response = AES(K_scope, challenge) với K_scope = SHA256(\"VAULT-ADM-SCOPE\" | scope | adminKey)[0..15], KHÔNG phải AES(adminKey, challenge): app gửi ADMIN_AUTH với P1 = scope và thẻ chỉ cho làm đúng thao tác đang chờ. Không có thao tác chờ -> 409 NO_PENDING."
+          }
+        },
+        {
+          "name": "Báo đã đồng bộ xong",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"{{pendingAction}}\",\n  \"cardState\": \"ADMIN_LOCKED\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/cards/{{cardId}}/pending/done",
+            "description": "cardState là trạng thái thẻ sau khi làm xong: ADMIN_LOCKED (LOCK), ACTIVE (UNLOCK), REVOKED (REVOKE)."
+          }
+        }
+      ]
+    },
+    {
+      "name": "8. [Agent] Phiên APDU (dev)",
+      "description": "App Android dùng các endpoint này để nói chuyện với simulator. Chỉ chạy khi agent có --dev. Mở phiên là giữ simulator: nhớ đóng phiên.",
+      "item": [
+        {
+          "name": "Mở phiên",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "url": "{{agentUrl}}/dev/session/open"
+          }
+        },
+        {
+          "name": "Gửi APDU: SELECT applet",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"apdu\": \"00A404000711223344550001\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{agentUrl}}/dev/session/apdu"
+          }
+        },
+        {
+          "name": "Gửi APDU: GET_STATUS",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"apdu\": \"8011000000\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{agentUrl}}/dev/session/apdu"
+          }
+        },
+        {
+          "name": "Đóng phiên",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "url": "{{agentUrl}}/dev/session/close"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -165,6 +165,16 @@ class VaultRepository @Inject constructor(
                     return when (status.state) {
                         CardState.PIN_BLOCKED -> ConnectResult.NeedPukUnblock
                         CardState.ACTIVE -> ConnectResult.ReadyForPin
+                        CardState.PUK_BLOCKED -> {
+                            // Thẻ vẫn ký RSA được nên đến được đây: báo trạng thái để admin thấy trên web.
+                            keepOpen = false
+                            syncStateQuietly(CardState.PUK_BLOCKED)
+                            ConnectResult.Blocked(
+                                "Thẻ đang khoá PUK",
+                                "Đã nhập sai PUK 5 lần. Hãy mang thẻ và giấy tờ tuỳ thân tới quầy để quản trị viên " +
+                                    "đặt lại PIN và PUK. Dữ liệu trên thẻ vẫn còn nguyên."
+                            )
+                        }
                         else -> {
                             keepOpen = false
                             ConnectResult.Blocked(
@@ -194,7 +204,7 @@ class VaultRepository @Inject constructor(
     ): CardStatus {
         val adminChallenge = client.adminChallenge()
         val resp = api.getPendingResponse(cardId, token, HexUtil.encode(adminChallenge))
-        client.adminAuth(HexUtil.decode(resp.responseHex))
+        client.adminAuth(HexUtil.decode(resp.responseHex), resp.scope)
         when (resp.action) {
             "LOCK" -> client.adminLock(true)
             "UNLOCK" -> client.adminLock(false)
@@ -239,8 +249,14 @@ class VaultRepository @Inject constructor(
         val st = runCatching { client.getStatus() }.getOrElse { _session.value.status }
         _session.value = _session.value.copy(status = st, pinUnlocked = false)
         if (resp.sw == 0x6983) {
-            syncStateQuietly(CardState.DISABLED)
-            postLogQuietly("CARD_DISABLED", false, "Sai PUK 5 lần - vô hiệu vĩnh viễn")
+            // Applet mới chuyển sang Khoá PUK (admin khôi phục được); applet cũ chuyển sang Vô hiệu.
+            if (st?.state == CardState.DISABLED) {
+                syncStateQuietly(CardState.DISABLED)
+                postLogQuietly("CARD_DISABLED", false, "Sai PUK 5 lần - vô hiệu vĩnh viễn")
+            } else {
+                syncStateQuietly(CardState.PUK_BLOCKED)
+                postLogQuietly("PUK_BLOCKED", false, "Sai PUK 5 lần - chờ quản trị viên khôi phục")
+            }
         }
         throw VaultCardException.fromSw(resp.sw, "Mở khoá PUK")
     }

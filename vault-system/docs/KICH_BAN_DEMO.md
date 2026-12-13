@@ -21,7 +21,7 @@ Demo chạy trên Java Card Simulator. App Android chưa làm, nên các chức 
 | 9 | Thẻ giả | 3 phút | Server phát hiện thẻ giả mạo mã thẻ |
 | 10 | Thu hồi và phát hành thẻ thay thế | 3 phút | Thu hồi vĩnh viễn, thẻ mới nối với thẻ cũ |
 | 11 | Tổng quan, nhật ký, CSDL | 3 phút | Theo dõi được mọi thao tác; CSDL không chứa bí mật |
-| 12 | Kiểm thử tự động | 3 phút | 303 test applet, unit test, 54 test end-to-end |
+| 12 | Kiểm thử tự động | 3 phút | 352 test applet, unit test, 76 test end-to-end |
 
 Giá trị dùng xuyên suốt buổi demo (dùng đúng các giá trị này để lệnh console bên dưới chạy được):
 
@@ -171,7 +171,8 @@ Xong thì **Disconnect**.
 
 **Khi được hỏi:**
 - *"Rút thẻ ngay sau khi so sánh để không bị trừ lượt được không?"* — Không. Thẻ trừ bộ đếm **trước** khi so sánh, PIN đúng mới đặt lại về 3.
-- *"Sai PUK 5 lần thì sao?"* — Thẻ chuyển sang Vô hiệu và xoá Master Key đã bọc, nên dữ liệu không giải mã được nữa. Không demo phần này trực tiếp vì không đảo ngược được; bộ test tự động có kiểm tra nó.
+- *"Sai PUK 5 lần thì sao?"* — Thẻ chuyển sang Khoá PUK: xoá hai bản bọc Master Key bằng PIN và PUK, nhưng giữ bản bọc thứ ba bằng recoveryKey. recoveryKey chỉ server tính được, thẻ không lưu. Chủ thẻ mang thẻ tới quầy; admin xác minh danh tính rồi bấm **Khôi phục PIN và PUK** trên trang chi tiết thẻ. Thẻ gỡ MK bằng recoveryKey, kiểm tra bằng `mkCheck`, rồi bọc lại bằng PIN và PUK mới. Dữ liệu không mất, mỗi lần khôi phục đều có nhật ký `RECOVER_KEY` và `RECOVER` kèm lý do.
+- *"Vậy admin có đọc được két không?"* — Server một mình thì không, vì MK chỉ nằm trên thẻ. Nhưng server **cộng với thẻ trong tay** thì đặt lại được PIN; đó là cái giá của việc cho admin khôi phục. Hệ thống giới hạn bằng cách: chỉ khôi phục thẻ đang khoá PIN/PUK (không đụng được thẻ đang dùng bình thường), bắt buộc làm tại quầy qua agent, và ghi nhật ký mọi lần cấp khoá.
 
 ---
 
@@ -220,7 +221,8 @@ Xong thì **Disconnect**.
 - Thẻ có hai nhãn *Bị khoá* và *Chờ khoá trên thẻ*. Trang Tổng quan có cảnh báo "1 thẻ có thao tác admin chưa ghi lên thẻ".
 
 **Khi được hỏi:**
-- *"Lần sau thẻ cắm vào thì sao?"* — App xác thực RSA với server; server trả 403 kèm một token hạn chế (scope `pending`, 2 phút). Token này chỉ đủ để app xin phản hồi ADMIN_AUTH, ghi lệnh khoá lên thẻ rồi báo hoàn tất. Luồng này đã có test end-to-end; phần app sẽ làm trên Android.
+- *"Lần sau thẻ cắm vào thì sao?"* — App xác thực RSA với server; server trả 403 kèm một token hạn chế (scope `pending`, 2 phút). Token này chỉ đủ để app xin phản hồi ADMIN_AUTH, ghi lệnh khoá lên thẻ rồi báo hoàn tất. App Android làm việc này tự động (xem HUONG_DAN_APP_ANDROID, test 26), e2e-test.ps1 cũng kiểm luồng này trên thẻ.
+- *"App nằm trong tay người dùng, họ có lợi dụng phản hồi đó để tự mở khoá thẻ không?"* — Không. Server không tính phản hồi bằng adminKey mà bằng khoá phạm vi `SHA256("VAULT-ADM-SCOPE" | phạm vi | adminKey)`, phạm vi đúng thao tác đang chờ (1 khoá, 2 mở khoá, 3 thu hồi). Thẻ mở phiên admin chỉ trong phạm vi đó: đang chờ khoá mà gửi lệnh mở khoá, thu hồi hay khôi phục đều bị `6982`. Xin toàn quyền (P1 = 0) bằng phản hồi đó cũng `6982`.
 - *"Khoá rồi mở lại trước khi thẻ kịp kết nối?"* — Hai thao tác tự triệt tiêu, nên thẻ không bị ghi vô ích.
 
 ---
@@ -298,7 +300,7 @@ Xong thì **Disconnect**.
 
 **Thao tác:** trong PowerShell (simulator thứ hai cổng 9026 đã bật ở bước chuẩn bị):
 ```powershell
-# 303 test applet - chạy trên simulator 9026, không ảnh hưởng thẻ demo
+# 352 test applet - chạy trên simulator 9026, không ảnh hưởng thẻ demo
 C:\Users\Phong\eclipse-workspace\PasswordVault\scripts\test-applet.ps1 -SimHost localhost:9026
 
 # Unit test server
@@ -306,10 +308,10 @@ cd C:\Users\Phong\eclipse-workspace\vault-system\server; go test ./...
 ```
 
 **Kết quả mong đợi:**
-- Test applet in từng nhóm theo giai đoạn 1, 2, 3, 4, 6 và kết thúc bằng `==== KẾT QUẢ: 303 đạt, 0 lỗi ====`. Nên chỉ cho giảng viên vài dòng đáng chú ý: "Mở bằng PUK, đọc được hồ sơ cũ", "'secretword' chỉ có trong mật khẩu cũ -> không thấy", "Thẻ B có đúng các ô 0, 2, 3".
+- Test applet in từng nhóm theo giai đoạn 1, 2, 3, 4, 6 và kết thúc bằng `==== KẾT QUẢ: 352 đạt, 0 lỗi ====`. Nên chỉ cho giảng viên vài dòng đáng chú ý: "Mở bằng PUK, đọc được hồ sơ cũ", "'secretword' chỉ có trong mật khẩu cũ -> không thấy", "Thẻ B có đúng các ô 0, 2, 3".
 - `go test`: dòng `ok  vault/server`.
 
-Test end-to-end (`.\scripts\e2e-test.ps1`, 54 test) cũng có, nhưng **đừng chạy trong buổi demo**: nó nạp thẻ trắng lên simulator 9025 và thêm thẻ test vào CSDL. Chỉ chạy trước, rồi kể lại kết quả.
+Test end-to-end (`.\scripts\e2e-test.ps1`, 76 test) cũng có, nhưng **đừng chạy trong buổi demo**: nó nạp thẻ trắng lên simulator 9025 và thêm thẻ test vào CSDL. Chỉ chạy trước, rồi kể lại kết quả.
 
 **Khi được hỏi:**
 - *"Test sao lưu làm thế nào khi chỉ có một simulator?"* — Test sao lưu ở thẻ A, nạp lại applet (thành thẻ B với Master Key khác), rồi khôi phục và so từng byte với dữ liệu của thẻ A.

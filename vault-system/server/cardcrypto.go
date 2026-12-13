@@ -39,6 +39,54 @@ func deriveAdminKey(master []byte, cardID string) []byte {
 	return mac.Sum(nil)[:16]
 }
 
+// deriveRecoveryKey: recoveryKey riêng của từng thẻ = HMAC-SHA256(khoá chủ khôi phục, "VAULT-RECOVERY-KEY" | cardId)[0..15].
+// Thẻ dùng nó để bọc Master Key lúc ISSUE (mkByRecovery) nhưng không lưu nó, nên chỉ server mở lại được.
+func deriveRecoveryKey(master []byte, cardID string) []byte {
+	mac := hmac.New(sha256.New, master)
+	mac.Write([]byte("VAULT-RECOVERY-KEY"))
+	mac.Write([]byte(cardID))
+	return mac.Sum(nil)[:16]
+}
+
+// recoverTransportLabel phải khớp RECOVER_TRANSPORT trong VaultApplet.
+var recoverTransportLabel = []byte("VAULT-RECOV-TRAN")
+
+// recoveryBlob = AES-ECB(K_tran, recoveryKey), K_tran = SHA256("VAULT-RECOV-TRAN" | adminKey)[0..15].
+// Đây là dữ liệu gửi kèm lệnh ADMIN_RECOVER: agent chỉ thấy blob, không thấy recoveryKey.
+// Dùng SHA-256 (không phải AES với adminKey) vì app xin được AES(adminKey, x) với x tuỳ ý qua
+// /pending/response; nếu K_tran là một phép AES của adminKey thì app tự tính được K_tran.
+func recoveryBlob(adminKey, recoveryKey []byte) ([]byte, error) {
+	h := sha256.New()
+	h.Write(recoverTransportLabel)
+	h.Write(adminKey)
+	block, err := aes.NewCipher(h.Sum(nil)[:16])
+	if err != nil {
+		return nil, err
+	}
+	if len(recoveryKey) != aes.BlockSize {
+		return nil, errors.New("recoveryKey phải dài 16 byte")
+	}
+	out := make([]byte, aes.BlockSize)
+	block.Encrypt(out, recoveryKey)
+	return out, nil
+}
+
+// Phạm vi quyền admin (P1 của ADMIN_AUTH), phải khớp ADMIN_SCOPE_xxx trong VaultApplet.
+// Agent tại quầy dùng toàn quyền (0); app đồng bộ thao tác chờ chỉ nhận phạm vi của đúng thao tác đó.
+var pendingScopes = map[string]byte{"LOCK": 1, "UNLOCK": 2, "REVOKE": 3}
+
+var adminScopeLabel = []byte("VAULT-ADM-SCOPE")
+
+// adminScopeKey = SHA256("VAULT-ADM-SCOPE" | phạm vi | adminKey)[0..15]: khoá chỉ mở được một loại lệnh admin.
+// Dùng SHA-256 nên có bao nhiêu phản hồi AES(khoá phạm vi, x) cũng không suy ra được adminKey hay phạm vi khác.
+func adminScopeKey(adminKey []byte, scope byte) []byte {
+	h := sha256.New()
+	h.Write(adminScopeLabel)
+	h.Write([]byte{scope})
+	h.Write(adminKey)
+	return h.Sum(nil)[:16]
+}
+
 // adminResponse = AES-128-CBC(adminKey, IV = 0, challenge 16 byte) - một khối nên bằng AES-ECB.
 func adminResponse(key, challenge []byte) ([]byte, error) {
 	if len(challenge) != adminChallengeLen {

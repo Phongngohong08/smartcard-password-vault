@@ -4,7 +4,8 @@ import { getToken } from './api'
 
 export const AGENT_URL: string = import.meta.env.VITE_AGENT_URL ?? 'http://127.0.0.1:8765'
 
-export type CardStateName = 'UNISSUED' | 'ACTIVE' | 'PIN_BLOCKED' | 'ADMIN_LOCKED' | 'REVOKED' | 'DISABLED' | 'UNKNOWN'
+export type CardStateName =
+  | 'UNISSUED' | 'ACTIVE' | 'PIN_BLOCKED' | 'ADMIN_LOCKED' | 'REVOKED' | 'DISABLED' | 'PUK_BLOCKED' | 'UNKNOWN'
 
 export interface AgentCard {
   present: boolean
@@ -62,6 +63,9 @@ export const agent = {
   sign: (challenge: string) => call<{ cardId: string; signature: string }>('POST', '/card/sign', { challenge }),
   admin: (cardId: string, action: 'LOCK' | 'UNLOCK' | 'REVOKE') =>
     call<AgentCard>('POST', '/card/admin', { cardId, action }, true),
+  /** Khôi phục thẻ quên cả PIN lẫn PUK: đặt PIN, PUK mới, giữ nguyên dữ liệu. Thẻ phải đang cắm. */
+  recover: (cardId: string, newPin: string, newPuk: string, reason: string) =>
+    call<AgentCard>('POST', '/card/recover', { cardId, newPin, newPuk, reason }, true),
   blankCard: () => call<AgentCard>('POST', '/dev/blank-card', {}),
 }
 

@@ -87,7 +87,7 @@ data class PukUiState(
     val confirmPin: String = "",
     val isLoading: Boolean = false,
     val error: String? = null,
-    val disabledForever: Boolean = false,
+    val pukExhausted: Boolean = false,
     val successMessage: String? = null
 )
 
@@ -149,13 +149,19 @@ class PukViewModel @Inject constructor(
                     _events.emit(PukNavEvent.Unblocked)
                 }
                 .onFailure { e ->
-                    val disabled = repository.session.value.status?.state == CardState.DISABLED ||
+                    val state = repository.session.value.status?.state
+                    val exhausted = state == CardState.DISABLED || state == CardState.PUK_BLOCKED ||
                         (e is VaultCardException && e.isBlocked)
                     _uiState.value = _uiState.value.copy(
                         puk = "",
                         isLoading = false,
-                        disabledForever = disabled,
-                        error = e.message ?: "Mở khoá PUK thất bại"
+                        pukExhausted = exhausted,
+                        error = when {
+                            state == CardState.DISABLED -> "Sai PUK 5 lần: thẻ đã bị vô hiệu vĩnh viễn."
+                            exhausted -> "Sai PUK 5 lần: thẻ đã khoá PUK. Hãy mang thẻ và giấy tờ tuỳ thân tới quầy " +
+                                "để quản trị viên đặt lại PIN và PUK. Dữ liệu trên thẻ vẫn còn nguyên."
+                            else -> e.message ?: "Mở khoá PUK thất bại"
+                        }
                     )
                 }
         }

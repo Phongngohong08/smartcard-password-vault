@@ -228,7 +228,7 @@ fun PukScreen(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Còn ${session.status?.pukTriesLeft ?: 0}/5 lượt thử PUK. Nhập sai 5 lần thẻ sẽ bị vô hiệu vĩnh viễn và mất toàn bộ dữ liệu!",
+                text = "Còn ${session.status?.pukTriesLeft ?: 0}/5 lượt thử PUK. Nhập sai 5 lần thẻ sẽ bị khoá PUK, phải mang tới quầy để quản trị viên khôi phục.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error
             )
@@ -240,7 +240,7 @@ fun PukScreen(
                 label = "Mã PUK (8 chữ số)",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                 visualTransformation = PasswordVisualTransformation(),
-                enabled = !state.disabledForever,
+                enabled = !state.pukExhausted,
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(10.dp))
@@ -249,7 +249,7 @@ fun PukScreen(
                 onValueChange = viewModel::updateNewPin,
                 label = "PIN mới (6–12 ký tự)",
                 visualTransformation = PasswordVisualTransformation(),
-                enabled = !state.disabledForever,
+                enabled = !state.pukExhausted,
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(10.dp))
@@ -258,7 +258,7 @@ fun PukScreen(
                 onValueChange = viewModel::updateConfirmPin,
                 label = "Nhập lại PIN mới",
                 visualTransformation = PasswordVisualTransformation(),
-                enabled = !state.disabledForever,
+                enabled = !state.pukExhausted,
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -268,7 +268,7 @@ fun PukScreen(
             }
 
             Spacer(Modifier.height(20.dp))
-            if (!state.disabledForever) {
+            if (!state.pukExhausted) {
                 Button(
                     onClick = viewModel::submitUnblock,
                     enabled = !state.isLoading,

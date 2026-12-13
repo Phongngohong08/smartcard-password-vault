@@ -21,6 +21,7 @@ export function StatusBadge({ status }: { status: string }) {
 
 const CARD_STATE_TONE: Record<string, Tone> = {
   UNISSUED: 'info', ACTIVE: 'good', PIN_BLOCKED: 'warning', ADMIN_LOCKED: 'warning', REVOKED: 'critical', DISABLED: 'critical',
+  PUK_BLOCKED: 'critical',
 }
 export function CardStateBadge({ state }: { state: string }) {
   return <Badge tone={CARD_STATE_TONE[state] ?? 'neutral'}>{CARD_STATE_LABEL[state] ?? state}</Badge>

@@ -33,21 +33,24 @@ public class Stage1Test {
 
         section("ISSUE - dữ liệu sai");
         byte[] adminKey = random(16);
-        expectSw("PIN 5 ký tự -> 6A80", vc.issue(CARD_ID, "12345", PUK, adminKey), 0x6A80);
-        expectSw("PIN 13 ký tự -> 6A80", vc.issue(CARD_ID, "1234567890123", PUK, adminKey), 0x6A80);
-        expectSw("PUK có chữ -> 6A80", vc.issue(CARD_ID, PIN, "1234567a", adminKey), 0x6A80);
-        expectSw("PUK 7 số -> 6A80", vc.issue(CARD_ID, PIN, "1234567", adminKey), 0x6A80);
-        expectSw("cardId chữ thường -> 6A80", vc.issue("sc000001", PIN, PUK, adminKey), 0x6A80);
-        byte[] shortData = VaultCard.issueData(CARD_ID, PIN, PUK, new byte[15]);
-        expectSw("adminKey 15 byte -> 6700", vc.send(VaultCard.INS_ISSUE, 0, 0, shortData, false), 0x6700);
+        byte[] recoveryKey = random(16);
+        expectSw("PIN 5 ký tự -> 6A80", vc.issue(CARD_ID, "12345", PUK, adminKey, recoveryKey), 0x6A80);
+        expectSw("PIN 13 ký tự -> 6A80", vc.issue(CARD_ID, "1234567890123", PUK, adminKey, recoveryKey), 0x6A80);
+        expectSw("PUK có chữ -> 6A80", vc.issue(CARD_ID, PIN, "1234567a", adminKey, recoveryKey), 0x6A80);
+        expectSw("PUK 7 số -> 6A80", vc.issue(CARD_ID, PIN, "1234567", adminKey, recoveryKey), 0x6A80);
+        expectSw("cardId chữ thường -> 6A80", vc.issue("sc000001", PIN, PUK, adminKey, recoveryKey), 0x6A80);
+        byte[] shortData = VaultCard.issueData(CARD_ID, PIN, PUK, adminKey, new byte[15]);
+        expectSw("recoveryKey 15 byte -> 6700", vc.send(VaultCard.INS_ISSUE, 0, 0, shortData, false), 0x6700);
+        byte[] noRecovery = Arrays.copyOf(shortData, shortData.length - 15);
+        expectSw("Thiếu recoveryKey (định dạng cũ) -> 6700", vc.send(VaultCard.INS_ISSUE, 0, 0, noRecovery, false), 0x6700);
         expectSw("Thiếu dữ liệu -> 6700", vc.send(VaultCard.INS_ISSUE, 0, 0, new byte[] { 'S', 'C' }, false), 0x6700);
         check("Vẫn Chưa phát hành", vc.getStatus().state() == VaultCard.STATE_UNISSUED, "");
 
         section("ISSUE hợp lệ");
         long t0 = System.currentTimeMillis();
-        expectSw("ISSUE", vc.issue(CARD_ID, PIN, PUK, adminKey), 0x9000);
+        expectSw("ISSUE", vc.issue(CARD_ID, PIN, PUK, adminKey, recoveryKey), 0x9000);
         System.out.printf("   (ISSUE mất %d ms, chủ yếu do sinh khoá RSA-2048)%n", System.currentTimeMillis() - t0);
-        expectSw("ISSUE lần 2 -> 6985", vc.issue(CARD_ID, PIN, PUK, adminKey), 0x6985);
+        expectSw("ISSUE lần 2 -> 6985", vc.issue(CARD_ID, PIN, PUK, adminKey, recoveryKey), 0x6985);
         st = vc.getStatus();
         check("GET_STATUS = 01 | SC000001 | 3 | 5",
                 st.state() == 1 && st.cardId().equals(CARD_ID) && st.pinTriesLeft() == 3 && st.pukTriesLeft() == 5,
@@ -115,16 +118,19 @@ public class Stage1Test {
         expectSw("UNBLOCK_PUK khi đang Hoạt động cũng được", vc.unblockPuk(PUK, PIN), 0x9000);
         expectSw("PIN sau khi đặt lại", vc.verifyPin(PIN), 0x9000);
 
-        section("Sai PUK 5 lần -> thẻ Vô hiệu (chạy cuối vì không đảo ngược được)");
+        section("Sai PUK 5 lần -> Khoá PUK (chạy cuối; khôi phục bằng admin được kiểm ở giai đoạn 4)");
         for (int i = 4; i >= 1; i--) {
             expectSw("PUK sai -> 63C" + i, vc.unblockPuk("00000000", pin3), 0x63C0 | i);
         }
         expectSw("PUK sai lần 5 -> 6983", vc.unblockPuk("00000000", pin3), 0x6983);
         st = vc.getStatus();
-        check("Trạng thái = Vô hiệu (05)", st.state() == VaultCard.STATE_DISABLED, st.toString());
+        check("Trạng thái = Khoá PUK (06), PUK còn 0 lượt",
+                st.state() == VaultCard.STATE_PUK_BLOCKED && st.pukTriesLeft() == 0, st.toString());
         expectSw("PUK đúng cũng bị từ chối -> 6985", vc.unblockPuk(PUK, pin3), 0x6985);
         expectSw("VERIFY_PIN -> 6985", vc.verifyPin(PIN), 0x6985);
-        expectSw("INTERNAL_AUTH -> 6985", vc.internalAuth(random(32)), 0x6985);
+        expectSw("Thẻ Khoá PUK vẫn xác thực RSA được (để app báo trạng thái)", vc.internalAuth(random(32)), 0x9000);
+        expectSw("ADMIN_RECOVER khi chưa xác thực admin -> 6982",
+                vc.adminRecover(VaultCard.recoveryBlob(adminKey, recoveryKey), PIN, PUK), 0x6982);
         expectSw("GET_PUBKEY vẫn đọc được", vc.getPubKeyPart(2), 0x9000);
     }
 }

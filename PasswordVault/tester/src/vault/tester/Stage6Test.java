@@ -78,7 +78,7 @@ public class Stage6Test {
         // ================= THẺ B (thẻ mới thay thế) =================
         Fixture.redeploy.run();
         VaultCard.require(vc.select());
-        VaultCard.require(vc.issue("SC000002", "654321", "87654321", Fixture.ADMIN_KEY));
+        VaultCard.require(vc.issue("SC000002", "654321", "87654321", Fixture.ADMIN_KEY, Fixture.RECOVERY_KEY));
 
         section("Thẻ B - RESTORE_BEGIN");
         expectSw("RESTORE_BEGIN khi chưa có PIN -> 6982", vc.restoreBegin(PASS, parsed.header()), 0x6982);

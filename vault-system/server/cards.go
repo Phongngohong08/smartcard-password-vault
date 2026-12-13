@@ -153,8 +153,9 @@ func (a *App) handleNextCardID(w http.ResponseWriter, r *http.Request, _ *Claims
 
 // ---------------------------------------------------------------- phát hành
 
-// handleIssueKey trả adminKey của thẻ để agent ghi vào thẻ lúc ISSUE.
-// Chỉ cấp cho mã thẻ chưa dùng hoặc đang PENDING (phát hành dở).
+// handleIssueKey trả adminKey và recoveryKey của thẻ để agent ghi vào thẻ lúc ISSUE.
+// Chỉ cấp cho mã thẻ chưa dùng hoặc đang PENDING (phát hành dở). Thẻ lưu adminKey, còn
+// recoveryKey chỉ dùng để bọc Master Key rồi bị xoá, nên sau ISSUE chỉ server còn biết nó.
 func (a *App) handleIssueKey(w http.ResponseWriter, r *http.Request, _ *Claims) error {
 	id, err := pathCardID(r)
 	if err != nil {
@@ -167,7 +168,10 @@ func (a *App) handleIssueKey(w http.ResponseWriter, r *http.Request, _ *Claims) 
 	if c != nil && c.Status != "PENDING" {
 		return errf(http.StatusConflict, "CARD_EXISTS", "Mã thẻ %s đã được phát hành", id)
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"adminKey": hex.EncodeToString(deriveAdminKey(a.secrets.AdminMasterKey, id))})
+	writeJSON(w, http.StatusOK, map[string]string{
+		"adminKey":    hex.EncodeToString(deriveAdminKey(a.secrets.AdminMasterKey, id)),
+		"recoveryKey": hex.EncodeToString(deriveRecoveryKey(a.secrets.RecoveryMasterKey, id)),
+	})
 	return nil
 }
 
@@ -418,6 +422,72 @@ func (a *App) handleCardAction(action string) authedHandler {
 		writeJSON(w, http.StatusOK, card)
 		return nil
 	}
+}
+
+// ---------------------------------------------------------------- khôi phục khi quên cả PIN lẫn PUK
+
+// recoverableCard đọc lý do trong body và kiểm thẻ khôi phục được: đã kích hoạt, đang ACTIVE trong CSDL.
+// Thẻ bị admin khoá (LOCKED) thì phải mở khoá trước; thẻ thu hồi thì không khôi phục được nữa.
+func (a *App) recoverableCard(r *http.Request) (string, string, error) {
+	id, err := pathCardID(r)
+	if err != nil {
+		return "", "", err
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		return "", "", err
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" || utf8.RuneCountInString(reason) > 120 {
+		return "", "", errf(http.StatusBadRequest, "BAD_REASON", "Cần ghi lý do khôi phục (tối đa 120 ký tự)")
+	}
+	card, err := a.getCard(r.Context(), id)
+	if err != nil {
+		return "", "", err
+	}
+	if card.Status != "ACTIVE" {
+		return "", "", errf(http.StatusConflict, "BAD_STATUS", "Chỉ khôi phục được thẻ đang hoạt động trong CSDL (hiện là %s)", card.Status)
+	}
+	return id, reason, nil
+}
+
+// handleRecoveryBlob trả blob cho lệnh ADMIN_RECOVER: recoveryKey đã mã hoá bằng khoá vận chuyển của
+// thẻ (xem recoveryBlob), để agent chuyển thẳng xuống thẻ mà không thấy recoveryKey.
+// Chỉ admin gọi được, và lần nào cấp cũng ghi nhật ký RECOVER_KEY kèm lý do: ai có blob này cộng
+// phiên admin trên thẻ là đặt lại được PIN, nên mọi lần cấp phải để lại dấu vết.
+// Không bao giờ cấp blob qua /api/app/* hay luồng thao tác chờ: khôi phục chỉ làm tại quầy, qua agent.
+func (a *App) handleRecoveryBlob(w http.ResponseWriter, r *http.Request, c *Claims) error {
+	id, reason, err := a.recoverableCard(r)
+	if err != nil {
+		return err
+	}
+	blob, err := recoveryBlob(deriveAdminKey(a.secrets.AdminMasterKey, id), deriveRecoveryKey(a.secrets.RecoveryMasterKey, id))
+	if err != nil {
+		return err
+	}
+	a.audit(r, id, adminActor(c), "RECOVER_KEY", true, "Cấp khoá khôi phục cho agent. Lý do: "+reason)
+	writeJSON(w, http.StatusOK, map[string]string{"blob": hex.EncodeToString(blob)})
+	return nil
+}
+
+// handleRecovered: agent đã chạy ADMIN_RECOVER thành công trên thẻ đang cắm -> cập nhật card_state, ghi nhật ký.
+func (a *App) handleRecovered(w http.ResponseWriter, r *http.Request, c *Claims) error {
+	id, reason, err := a.recoverableCard(r)
+	if err != nil {
+		return err
+	}
+	if _, err := a.db.ExecContext(r.Context(), `UPDATE cards SET card_state = 'ACTIVE' WHERE card_id = ?`, id); err != nil {
+		return err
+	}
+	a.audit(r, id, adminActor(c), "RECOVER", true, "Đặt PIN và PUK mới trên thẻ, dữ liệu giữ nguyên. Lý do: "+reason)
+	card, err := a.getCard(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, card)
+	return nil
 }
 
 // pendingAfter tính pending_action mới. Nếu đang chờ thao tác ngược lại (vd đang chờ LOCK mà admin

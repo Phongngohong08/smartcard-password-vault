@@ -54,7 +54,10 @@ export default function DashboardPage() {
           <div className="tiles">
             <Tile label="Tổng số thẻ" value={stats.cards.total} sub={`${stats.cards.byStatus.PENDING} chờ kích hoạt`} />
             <Tile label="Đang hoạt động" value={stats.cards.byStatus.ACTIVE}
-              sub={stats.cards.pinBlocked ? `${stats.cards.pinBlocked} thẻ đang khoá PIN` : 'Không có thẻ khoá PIN'} />
+              sub={stats.cards.pinBlocked || stats.cards.pukBlocked
+                ? [stats.cards.pinBlocked && `${stats.cards.pinBlocked} khoá PIN`, stats.cards.pukBlocked && `${stats.cards.pukBlocked} khoá PUK (chờ khôi phục)`]
+                    .filter(Boolean).join(', ')
+                : 'Không có thẻ khoá PIN / PUK'} />
             <Tile label="Bị admin khoá" value={stats.cards.byStatus.LOCKED} />
             <Tile label="Đã thu hồi" value={stats.cards.byStatus.REVOKED} />
           </div>

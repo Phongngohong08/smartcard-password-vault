@@ -27,8 +27,18 @@ sealed interface VerifyOutcome {
 
 data class PendingResponse(
     val action: String,
+    /** Phạm vi quyền admin (P1 của ADMIN_AUTH) mà phản hồi được tính cho. */
+    val scope: Int,
     val responseHex: String
 )
+
+/** Phạm vi quyền admin ứng với thao tác chờ, khớp ADMIN_SCOPE_xxx của applet và pendingScopes của server. */
+fun scopeForAction(action: String): Int = when (action) {
+    "LOCK" -> 1
+    "UNLOCK" -> 2
+    "REVOKE" -> 3
+    else -> throw IllegalStateException("Thao tác chờ không hợp lệ: $action")
+}
 
 class ApiException(
     val status: Int,
@@ -94,8 +104,10 @@ class VaultApiClient(
             token = token,
             body = JSONObject().put("challenge", challengeHex)
         )
+        val action = res.getString("action")
         return PendingResponse(
-            action = res.getString("action"),
+            action = action,
+            scope = res.optInt("scope", scopeForAction(action)),
             responseHex = res.getString("response")
         )
     }

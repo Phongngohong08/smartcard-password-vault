@@ -101,7 +101,10 @@ Thẻ dùng trong ví dụ: PIN `123456`, PUK `12345678`. Sau mỗi bước, ki�
 | 9 | Quên PIN | Ở màn hình PIN bấm **Quên PIN? Mở khoá bằng PUK** | Sang màn hình PUK |
 | 10 | Đổi PIN | Tab **Bảo mật → Đổi mã PIN**: PIN hiện tại + PIN mới → **Cập nhật PIN** | Thành công. Đăng xuất, kết nối lại, PIN mới dùng được. Nhật ký: `CHANGE_PIN` |
 
-Sai PUK 5 lần sẽ **vô hiệu thẻ vĩnh viễn**. Chỉ test việc này trên thẻ dùng để bỏ; sau đó nạp thẻ trắng và phát hành lại.
+Sai PUK 5 lần thì thẻ chuyển sang **Khoá PUK**: app báo "mang thẻ tới quầy", không nhập PIN hay PUK được nữa.
+Dữ liệu vẫn còn. Để mở lại: cắm thẻ vào agent, trên web vào chi tiết thẻ → **Khôi phục PIN và PUK** (nhập PIN mới,
+PUK mới, lý do, xác nhận đã kiểm giấy tờ). Sau đó app đăng nhập được bằng PIN mới, két còn nguyên.
+Nhật ký: `PUK_BLOCKED` (app), `RECOVER_KEY` và `RECOVER` (admin).
 
 ### 4.3 Két mật khẩu
 

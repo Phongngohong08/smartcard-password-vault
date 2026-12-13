@@ -130,6 +130,11 @@ func tokenCardID(r *http.Request, c *Claims) (string, error) {
 
 // handlePendingResponse: app gửi ADMIN_CHALLENGE của thẻ, server trả phản hồi để app gửi ADMIN_AUTH
 // rồi thực hiện thao tác đang chờ. Chỉ trả lời khi thẻ thật sự có thao tác chờ.
+//
+// Server không kiểm được challenge có thật do thẻ sinh ra hay không: app gửi 16 byte nào cũng được trả lời.
+// Vì vậy phản hồi KHÔNG BAO GIỜ tính bằng adminKey (toàn quyền) mà bằng khoá phạm vi của đúng thao tác
+// đang chờ (adminScopeKey). Thẻ chỉ cho phiên đó làm đúng một việc: đang chờ KHOÁ thì app không mở khoá,
+// không thu hồi, không khôi phục được.
 func (a *App) handlePendingResponse(w http.ResponseWriter, r *http.Request, c *Claims) error {
 	id, err := tokenCardID(r, c)
 	if err != nil {
@@ -149,18 +154,19 @@ func (a *App) handlePendingResponse(w http.ResponseWriter, r *http.Request, c *C
 	if err != nil {
 		return err
 	}
-	if card.PendingAction == "NONE" {
+	scope, ok := pendingScopes[card.PendingAction]
+	if !ok {
 		return errf(http.StatusConflict, "NO_PENDING", "Thẻ không có thao tác nào đang chờ")
 	}
-	resp, err := adminResponse(deriveAdminKey(a.secrets.AdminMasterKey, id), ch)
+	resp, err := adminResponse(adminScopeKey(deriveAdminKey(a.secrets.AdminMasterKey, id), scope), ch)
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"action": card.PendingAction, "response": hex.EncodeToString(resp)})
+	writeJSON(w, http.StatusOK, map[string]any{"action": card.PendingAction, "scope": scope, "response": hex.EncodeToString(resp)})
 	return nil
 }
 
-var cardStates = map[string]bool{"ACTIVE": true, "PIN_BLOCKED": true, "ADMIN_LOCKED": true, "REVOKED": true, "DISABLED": true}
+var cardStates = map[string]bool{"ACTIVE": true, "PIN_BLOCKED": true, "ADMIN_LOCKED": true, "REVOKED": true, "DISABLED": true, "PUK_BLOCKED": true}
 
 // handlePendingDone: app báo đã thực hiện xong thao tác chờ trên thẻ.
 func (a *App) handlePendingDone(w http.ResponseWriter, r *http.Request, c *Claims) error {

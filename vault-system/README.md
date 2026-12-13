@@ -25,6 +25,8 @@ Tài liệu khác:
 - [docs/HUONG_DAN_APP_ANDROID.md](docs/HUONG_DAN_APP_ANDROID.md): chạy và kiểm thử app Android.
 - [docs/KICH_BAN_DEMO.md](docs/KICH_BAN_DEMO.md): kịch bản demo cho giảng viên.
 - [docs/LUONG_NGHIEP_VU.md](docs/LUONG_NGHIEP_VU.md): từng luồng nghiệp vụ đi qua web, agent, server, app và applet, kèm link tới dòng code.
+- [docs/postman/vault-system.postman_collection.json](docs/postman/vault-system.postman_collection.json): mọi API của server và agent
+  để gọi thử bằng Postman (Import file này, gọi "Đăng nhập" trước).
 
 ---
 
@@ -83,6 +85,28 @@ Muốn chỉ mở cho cửa sổ hiện tại thì dùng `Set-ExecutionPolicy -S
 Sửa code server hoặc agent xong thì chạy `stop-dev.ps1 -KeepMySql` rồi `start-dev.ps1 -Dev`; script tự build lại.
 Sửa code web: xoá `web\dist` để `start-dev.ps1` build lại, hoặc dùng `-WebDev`.
 
+### Xem CSDL bằng giao diện (MySQL Workbench)
+
+MySQL của dự án là bản portable, chạy ngầm và không có giao diện. Muốn xem hoặc sửa dữ liệu bằng giao diện thì
+cài thêm **MySQL Workbench** (https://dev.mysql.com/downloads/workbench/) rồi nối vào MySQL đó. Không phải
+sửa code hay script nào.
+
+1. Bật MySQL: `.\scripts\start-dev.ps1 -Dev`, hoặc chỉ `.\scripts\mysql.ps1 start`.
+2. Trong Workbench, bấm dấu **+** cạnh *MySQL Connections* rồi điền:
+
+   | Trường | Giá trị |
+   |---|---|
+   | Hostname | `127.0.0.1` |
+   | Port | `3306` |
+   | Username | `vault` (hoặc `root` nếu cần toàn quyền) |
+   | Password | `vault_dev_pw` (với `root` thì để trống) |
+   | Default Schema | `vault` |
+
+3. **Test Connection** → **OK**, rồi mở kết nối vừa tạo.
+
+Workbench chỉ nối được khi MySQL đang chạy. `stop-dev.ps1` tắt MySQL, nên muốn tắt server và agent mà vẫn
+xem được dữ liệu thì dùng `stop-dev.ps1 -KeepMySql`.
+
 ---
 
 ## Cài đặt lần đầu (máy mới)
@@ -111,20 +135,21 @@ git restore --source=71d62b6 -- scripts/setup-tools.ps1
 .\scripts\start-dev.ps1 -Dev
 ```
 
-Lần chạy đầu, server tự tạo `server\data\secrets.json` (khoá chủ) và tài khoản `admin` / `admin123`.
+Lần chạy đầu, server tự tạo `server\data\secrets.json` (ba khoá chủ: `jwtSecret`, `adminMasterKey`, `recoveryMasterKey`)
+và tài khoản `admin` / `admin123`. File cũ thiếu `recoveryMasterKey` thì server tự thêm vào khi khởi động.
 Đăng nhập web rồi đổi mật khẩu ở trang Tài khoản.
 
-> **Sao lưu `server\data\secrets.json`.** Mất file này thì không khoá hay thu hồi được các thẻ đã phát hành.
-> File này không có trong git.
+> **Sao lưu `server\data\secrets.json`.** Mất file này thì không khoá, thu hồi hay khôi phục được các thẻ đã phát hành.
+> Lộ file này thì ai có thẻ trong tay cũng khôi phục được thẻ (đặt PIN mới, đọc két). File này không có trong git.
 
 ---
 
 ## Kiểm thử
 
 ```powershell
-..\PasswordVault\scripts\test-applet.ps1     # 303 test applet trên simulator
-cd server; go test ./...; cd ..              # mật mã, challenge, đồng bộ thao tác chờ
-.\scripts\e2e-test.ps1                       # 54 test end-to-end (server + agent -Dev + thẻ)
+..\PasswordVault\scripts\test-applet.ps1     # 352 test applet trên simulator
+cd server; go test ./...; cd ..              # mật mã (khớp với applet), challenge, đồng bộ thao tác chờ
+.\scripts\e2e-test.ps1                       # 76 test end-to-end (server + agent -Dev + thẻ)
 ```
 
 `e2e-test.ps1` nạp lại thẻ trắng trên simulator nó dùng, nên thẻ đang có trên simulator sẽ mất.
@@ -146,6 +171,17 @@ Kiểm thử app Android: xem [docs/HUONG_DAN_APP_ANDROID.md](docs/HUONG_DAN_APP
 - Challenge RSA do **server** sinh (32 byte, dùng 1 lần, hạn 2 phút) và server kiểm chữ ký bằng khoá công khai trong CSDL.
 - Thao tác khi thẻ không cắm được ghi vào `pending_action`; lần sau thẻ kết nối, server từ chối thẻ và cấp token hạn chế
   (scope `pending`) chỉ đủ để app ghi thao tác đó lên thẻ.
+- **Quyền admin có phạm vi** (P1 của ADMIN_AUTH: 0 toàn quyền, 1 chỉ khoá, 2 chỉ mở khoá, 3 chỉ thu hồi). App nằm trong tay
+  người dùng, nên `/pending/response` không trả `AES(adminKey, challenge)` mà trả `AES(K_scope, challenge)` với
+  `K_scope = SHA256("VAULT-ADM-SCOPE" | phạm vi | adminKey)[0..15]`, phạm vi đúng thao tác đang chờ. Thẻ chỉ cho phiên đó
+  làm đúng một việc: app không dùng phản hồi này để tự mở khoá thẻ, thu hồi hay khôi phục được (thẻ trả `6982`).
+  Agent tại quầy (có token admin) dùng toàn quyền qua `/admin-response`.
+- **Khôi phục khi quên cả PIN lẫn PUK** (chỉ admin, tại quầy): lúc phát hành, thẻ bọc Master Key thêm một lần bằng
+  `recoveryKey = HMAC-SHA256(recoveryMasterKey, "VAULT-RECOVERY-KEY" | cardId)[0..16]` (thẻ không lưu recoveryKey).
+  Sai PUK 5 lần thẻ chuyển sang **Khoá PUK (06)**, dữ liệu còn nguyên. Admin đối chiếu giấy tờ, nhập lý do; agent xin
+  server blob `AES(K_tran, recoveryKey)`, xác thực admin toàn quyền rồi gửi ADMIN_RECOVER kèm PIN, PUK mới. Thẻ kiểm
+  MK gỡ ra bằng `mkCheck` trước khi bọc lại, sai thì `6300` và không đổi gì. Mỗi lần xin blob đều ghi nhật ký `RECOVER_KEY`.
+  Thẻ phát hành trước khi có tính năng này không khôi phục được.
 - CSDL không chứa PIN, PUK hay mật khẩu két. Bản sao lưu là file VBK1 đã mã hoá trên thẻ.
 
 ## API chính
@@ -153,11 +189,11 @@ Kiểm thử app Android: xem [docs/HUONG_DAN_APP_ANDROID.md](docs/HUONG_DAN_APP
 | Nhóm | Endpoint |
 |---|---|
 | Admin | `POST /api/admin/login`, `POST /api/admin/password`, `GET /api/stats`, `GET /api/logs` |
-| Thẻ (admin) | `GET /api/cards`, `GET /api/cards/{id}`, `GET /api/cards/next-id`, `POST /api/cards`, `POST /api/cards/{id}/issue-key`, `/activate`, `/admin-response`, `/lock`, `/unlock`, `/revoke`, `DELETE /api/cards/{id}` (chỉ thẻ chờ kích hoạt) |
+| Thẻ (admin) | `GET /api/cards`, `GET /api/cards/{id}`, `GET /api/cards/next-id`, `POST /api/cards`, `POST /api/cards/{id}/issue-key`, `/activate`, `/admin-response`, `/lock`, `/unlock`, `/revoke`, `/recovery-blob`, `/recovered`, `DELETE /api/cards/{id}` (chỉ thẻ chờ kích hoạt) |
 | Xác thực thẻ (công khai) | `POST /api/auth/challenge`, `POST /api/auth/verify` → token thẻ |
 | App người dùng (token thẻ) | `POST /api/app/logs`, `POST /api/app/state`, `GET/POST /api/app/backups`, `GET /api/app/backups/{bid}` |
-| Đồng bộ thao tác chờ | `POST /api/cards/{id}/pending/response`, `POST /api/cards/{id}/pending/done` |
-| Card Agent | `GET /health`, `GET /card`, `POST /card/issue`, `POST /card/sign`, `POST /card/admin` |
+| Đồng bộ thao tác chờ | `POST /api/cards/{id}/pending/response` (trả `action`, `scope`, `response`), `POST /api/cards/{id}/pending/done` |
+| Card Agent | `GET /health`, `GET /card`, `POST /card/issue`, `POST /card/sign`, `POST /card/admin`, `POST /card/recover` |
 | Card Agent (chỉ `--dev`) | `POST /dev/blank-card`, `POST /dev/session/open`, `POST /dev/session/apdu`, `POST /dev/session/close` |
 
 ## Cấu hình server (biến môi trường hoặc `server/.env`)
@@ -167,6 +203,8 @@ Kiểm thử app Android: xem [docs/HUONG_DAN_APP_ANDROID.md](docs/HUONG_DAN_APP
 
 ## Giới hạn hiện tại
 
+- `/pending/done` tin trạng thái thẻ app báo lên. App gian báo "đã khoá" mà không khoá thẻ thì cũng không được lợi:
+  server vẫn giữ `LOCKED` / `REVOKED` và từ chối thẻ.
 - Chưa giới hạn số lần đăng nhập sai của admin (nên thêm rate limit khi triển khai thật).
 - Server chạy HTTP; triển khai thật cần HTTPS (reverse proxy).
 - Kho challenge nằm trong RAM: khởi động lại server thì challenge đang chờ mất (thẻ chỉ cần xin challenge mới).

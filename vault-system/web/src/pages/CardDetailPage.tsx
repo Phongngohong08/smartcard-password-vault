@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { IconBan, IconLock, IconShield, IconSpinner, IconUnlock } from '../components/Icons'
+import { IconBan, IconLock, IconRefresh, IconShield, IconSpinner, IconUnlock } from '../components/Icons'
 import LogTable from '../components/LogTable'
 import { Alert, CardStateBadge, Field, Modal, PendingBadge, StatusBadge } from '../components/ui'
 import { agent, AgentError, isInserted, useAgent } from '../lib/agent'
 import { api, ApiError, type CardDetail } from '../lib/api'
-import { fmtBytes, fmtDateTime, fmtRelative, PENDING_LABEL } from '../lib/format'
+import { fmtBytes, fmtDateTime, fmtRelative, PENDING_LABEL, randomPuk } from '../lib/format'
 
 type Kind = 'lock' | 'unlock' | 'revoke'
 const KIND_LABEL: Record<Kind, string> = { lock: 'Khoá thẻ', unlock: 'Mở khoá thẻ', revoke: 'Thu hồi thẻ' }
@@ -24,6 +24,12 @@ export default function CardDetailPage() {
   const [notice, setNotice] = useState<{ tone: 'good' | 'warning' | 'critical'; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState<Kind | null>(null)
+  const [recovering, setRecovering] = useState(false)
+  /** PUK mới sau khi khôi phục: hiện một lần để giao cho chủ thẻ, không lưu ở đâu. */
+  const [newPuk, setNewPuk] = useState<string | null>(null)
+  // Trạng thái đọc TRỰC TIẾP từ thẻ đang cắm (không dùng card_state trong CSDL vì có thể đã cũ).
+  const liveState = inserted ? agentCtx.card?.stateName : undefined
+  const needsRecovery = liveState === 'PIN_BLOCKED' || liveState === 'PUK_BLOCKED'
 
   const load = useCallback(async () => {
     try {
@@ -90,6 +96,23 @@ export default function CardDetailPage() {
       setNotice({ tone: 'good', text: 'Đã kích hoạt thẻ.' })
     })
 
+  // Khôi phục khi chủ thẻ quên cả PIN lẫn PUK: agent xin blob khôi phục từ server, xác thực admin trên thẻ
+  // rồi gửi ADMIN_RECOVER. Xong mới báo server để cập nhật trạng thái và ghi nhật ký.
+  const doRecover = (pin: string, puk: string, reason: string) =>
+    withBusy(async () => {
+      setRecovering(false)
+      setNewPuk(null)
+      await agent.recover(id, pin, puk, reason)
+      // Thẻ đã đổi PUK: hiện PUK ngay, kể cả khi bước báo server phía dưới lỗi, để không mất PUK.
+      setNewPuk(puk)
+      try {
+        await api.recovered(id, reason)
+        setNotice({ tone: 'good', text: 'Đã khôi phục thẻ: PIN và PUK mới đã được ghi lên thẻ, dữ liệu trong két còn nguyên.' })
+      } catch (e) {
+        setNotice({ tone: 'warning', text: `Thẻ đã được khôi phục nhưng chưa cập nhật được CSDL: ${errMsg(e)}` })
+      }
+    })
+
   const removePending = () =>
     withBusy(async () => {
       await api.deletePending(id)
@@ -116,6 +139,16 @@ export default function CardDetailPage() {
       </div>
 
       {notice && <Alert tone={notice.tone}>{notice.text}</Alert>}
+      {newPuk && (
+        <section className="panel">
+          <h3>PUK mới của thẻ</h3>
+          <div className="secret-box">{newPuk}</div>
+          <p className="ink-2" style={{ marginTop: 10 }}>
+            Giao PUK này cho chủ thẻ ngay bây giờ. Hệ thống <strong>không lưu PUK</strong>; đóng trang này là không xem lại được.
+          </p>
+          <button className="btn" onClick={() => setNewPuk(null)}>Đã giao PUK cho chủ thẻ</button>
+        </section>
+      )}
 
       <div className="grid grid-2" style={{ alignItems: 'start' }}>
         <section className="panel">
@@ -147,7 +180,16 @@ export default function CardDetailPage() {
             <dt>Trên thẻ (lần cuối)</dt><dd><CardStateBadge state={c.cardState} /></dd>
             <dt>Đầu đọc</dt>
             <dd>{inserted ? <strong>Thẻ này đang cắm</strong> : <span className="muted">Thẻ không cắm</span>}</dd>
+            {liveState && liveState !== c.cardState && (
+              <><dt>Trên thẻ (đang cắm)</dt><dd><CardStateBadge state={liveState} /></dd></>
+            )}
           </dl>
+          {c.status === 'ACTIVE' && !inserted && (c.cardState === 'PUK_BLOCKED' || c.cardState === 'PIN_BLOCKED') && (
+            <Alert tone="warning">
+              Thẻ báo {c.cardState === 'PUK_BLOCKED' ? 'khoá PUK' : 'khoá PIN'}. Nếu chủ thẻ quên cả PIN lẫn PUK, cắm thẻ vào đầu đọc
+              để khôi phục (dữ liệu không mất).
+            </Alert>
+          )}
           {c.status !== 'PENDING' && c.status !== 'REVOKED' && (
             <Alert tone="info">
               {inserted
@@ -167,6 +209,11 @@ export default function CardDetailPage() {
             )}
             {inserted && c.status !== 'PENDING' && (
               <button className="btn" disabled={busy} onClick={checkRsa}><IconShield size={16} /> Kiểm tra thẻ thật/giả</button>
+            )}
+            {c.status === 'ACTIVE' && needsRecovery && (
+              <button className="btn btn-primary" disabled={busy} onClick={() => setRecovering(true)}>
+                <IconRefresh size={16} /> Khôi phục PIN và PUK
+              </button>
             )}
             {c.status === 'PENDING' && inserted && (
               <button className="btn btn-primary" disabled={busy} onClick={activate}>Hoàn tất kích hoạt</button>
@@ -210,6 +257,9 @@ export default function CardDetailPage() {
       {confirm && (
         <ConfirmDialog kind={confirm} cardId={c.cardId} onCard={inserted} onCancel={() => setConfirm(null)} onConfirm={(r) => doAction(confirm, r)} />
       )}
+      {recovering && (
+        <RecoverDialog cardId={c.cardId} ownerName={c.ownerName} onCancel={() => setRecovering(false)} onConfirm={doRecover} />
+      )}
     </>
   )
 }
@@ -247,6 +297,57 @@ function ConfirmDialog({ kind, cardId, onCard, onCancel, onConfirm }: {
         <button className={`btn ${revoke ? 'btn-danger' : 'btn-primary'}`} disabled={!ok} onClick={() => onConfirm(reason.trim())}>
           {KIND_LABEL[kind]}
         </button>
+      </div>
+    </Modal>
+  )
+}
+
+/**
+ * Khôi phục thẻ khi chủ thẻ quên cả PIN lẫn PUK. Ai có quyền này cộng thẻ trong tay là mở được két,
+ * nên bắt buộc xác nhận đã kiểm danh tính và ghi lý do (lý do đi vào nhật ký RECOVER_KEY, RECOVER).
+ */
+function RecoverDialog({ cardId, ownerName, onCancel, onConfirm }: {
+  cardId: string; ownerName: string; onCancel: () => void; onConfirm: (pin: string, puk: string, reason: string) => void
+}) {
+  const [pin, setPin] = useState('')
+  const [pin2, setPin2] = useState('')
+  const [puk, setPuk] = useState(randomPuk)
+  const [reason, setReason] = useState('')
+  const [verified, setVerified] = useState(false)
+  const pinErr = pin && !/^[\x20-\x7E]{6,12}$/.test(pin) ? '6-12 ký tự (chữ, số, ký hiệu không dấu)' : null
+  const pin2Err = pin2 && pin2 !== pin ? 'Không khớp với PIN' : null
+  const pukErr = !/^[0-9]{8}$/.test(puk) ? 'Đúng 8 chữ số' : null
+  const ok = !!pin && !pinErr && pin2 === pin && !pukErr && reason.trim().length > 0 && verified
+  return (
+    <Modal title={`Khôi phục thẻ ${cardId}?`} onClose={onCancel}>
+      <Alert tone="warning">
+        Thẻ sẽ được đặt <strong>PIN và PUK mới</strong>, dữ liệu trong két giữ nguyên. Chỉ làm khi chủ thẻ có mặt và đã quên cả PIN lẫn PUK.
+        Mỗi lần khôi phục đều được ghi nhật ký kèm tên admin và lý do.
+      </Alert>
+      <div className="grid" style={{ gap: 12 }}>
+        <Field label="PIN mới (để chủ thẻ tự nhập)" error={pinErr}>
+          <input className="input" type="password" value={pin} onChange={(e) => setPin(e.target.value)} maxLength={12} autoComplete="new-password" />
+        </Field>
+        <Field label="Nhập lại PIN mới" error={pin2Err}>
+          <input className="input" type="password" value={pin2} onChange={(e) => setPin2(e.target.value)} maxLength={12} autoComplete="new-password" />
+        </Field>
+        <Field label="PUK mới" error={pukErr} hint="8 chữ số, hiện lại sau khi khôi phục để giao cho chủ thẻ">
+          <div className="btn-row" style={{ flexWrap: 'nowrap' }}>
+            <input className="input mono" value={puk} onChange={(e) => setPuk(e.target.value)} maxLength={8} inputMode="numeric" />
+            <button type="button" className="btn" onClick={() => setPuk(randomPuk())}>Sinh ngẫu nhiên</button>
+          </div>
+        </Field>
+        <Field label="Lý do (bắt buộc)">
+          <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={120} placeholder="Ví dụ: chủ thẻ quên PIN và PUK, đã đối chiếu CCCD" />
+        </Field>
+        <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+          <input type="checkbox" checked={verified} onChange={(e) => setVerified(e.target.checked)} style={{ marginTop: 3 }} />
+          <span>Tôi đã kiểm tra giấy tờ và xác nhận người có mặt đúng là chủ thẻ <strong>{ownerName}</strong>.</span>
+        </label>
+      </div>
+      <div className="btn-row">
+        <button className="btn" onClick={onCancel}>Huỷ</button>
+        <button className="btn btn-primary" disabled={!ok} onClick={() => onConfirm(pin, puk, reason.trim())}>Khôi phục</button>
       </div>
     </Modal>
   )

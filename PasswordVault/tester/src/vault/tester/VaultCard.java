@@ -56,6 +56,7 @@ public class VaultCard {
     public static final int STATE_ADMIN_LOCKED = 0x03;
     public static final int STATE_REVOKED = 0x04;
     public static final int STATE_DISABLED = 0x05;
+    public static final int STATE_PUK_BLOCKED = 0x06;
 
     private final Transport transport;
 
@@ -103,16 +104,18 @@ public class VaultCard {
         return send(INS_GET_VERSION, 0, 0, null, true);
     }
 
-    public Resp issue(String cardId, String pin, String puk, byte[] adminKey) throws Exception {
-        return send(INS_ISSUE, 0, 0, issueData(cardId, pin, puk, adminKey), false);
+    public Resp issue(String cardId, String pin, String puk, byte[] adminKey, byte[] recoveryKey) throws Exception {
+        return send(INS_ISSUE, 0, 0, issueData(cardId, pin, puk, adminKey, recoveryKey), false);
     }
 
-    public static byte[] issueData(String cardId, String pin, String puk, byte[] adminKey) {
+    /** cardId(8) | lenPIN | PIN | lenPUK | PUK | adminKey(16) | recoveryKey(16) */
+    public static byte[] issueData(String cardId, String pin, String puk, byte[] adminKey, byte[] recoveryKey) {
         ByteArrayOutputStream d = new ByteArrayOutputStream();
         d.writeBytes(ascii(cardId));
         d.writeBytes(lv(pin));
         d.writeBytes(lv(puk));
         d.writeBytes(adminKey);
+        d.writeBytes(recoveryKey);
         return d.toByteArray();
     }
 
@@ -343,13 +346,40 @@ public class VaultCard {
     public static final int INS_ADMIN_AUTH = 0x71;
     public static final int INS_ADMIN_LOCK = 0x72;
     public static final int INS_REVOKE = 0x73;
+    public static final int INS_ADMIN_RECOVER = 0x74;
 
     public Resp adminChallenge() throws Exception {
         return send(INS_ADMIN_CHALLENGE, 0, 0, null, true);
     }
 
+    /** Phạm vi quyền admin (P1 của ADMIN_AUTH), phải khớp ADMIN_SCOPE_xxx trong applet. */
+    public static final int SCOPE_FULL = 0, SCOPE_LOCK = 1, SCOPE_UNLOCK = 2, SCOPE_REVOKE = 3;
+    public static final byte[] ADMIN_SCOPE_LABEL = "VAULT-ADM-SCOPE".getBytes(StandardCharsets.US_ASCII);
+
+    /** ADMIN_AUTH toàn quyền (P1 = 0). */
     public Resp adminAuth(byte[] response) throws Exception {
-        return send(INS_ADMIN_AUTH, 0, 0, response, false);
+        return adminAuth(response, SCOPE_FULL);
+    }
+
+    public Resp adminAuth(byte[] response, int scope) throws Exception {
+        return send(INS_ADMIN_AUTH, scope, 0, response, false);
+    }
+
+    /** Khoá của một phạm vi: adminKey (toàn quyền) hoặc SHA256("VAULT-ADM-SCOPE" | phạm vi | adminKey)[0..15]. */
+    public static byte[] scopeKey(byte[] adminKey, int scope) throws Exception {
+        if (scope == SCOPE_FULL) {
+            return adminKey;
+        }
+        java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
+        sha.update(ADMIN_SCOPE_LABEL);
+        sha.update((byte) scope);
+        return java.util.Arrays.copyOf(sha.digest(adminKey), 16);
+    }
+
+    /** ADMIN_CHALLENGE rồi ADMIN_AUTH với phạm vi cho trước. */
+    public Resp adminLogin(byte[] adminKey, int scope) throws Exception {
+        byte[] ch = require(adminChallenge()).data();
+        return adminAuth(adminResponse(scopeKey(adminKey, scope), ch), scope);
     }
 
     public Resp adminLock(boolean lock) throws Exception {
@@ -358,6 +388,30 @@ public class VaultCard {
 
     public Resp revoke() throws Exception {
         return send(INS_REVOKE, 0, 0, null, false);
+    }
+
+    /**
+     * ADMIN_RECOVER: blob(16) | lenPIN | PIN mới | lenPUK | PUK mới. Cần phiên admin.
+     * blob = recoveryBlob(adminKey, recoveryKey); thực tế do server tính, agent không thấy recoveryKey.
+     */
+    public Resp adminRecover(byte[] blob, String newPin, String newPuk) throws Exception {
+        return send(INS_ADMIN_RECOVER, 0, 0, join(blob, lv(newPin), lv(newPuk)), false);
+    }
+
+    /** Nhãn suy ra khoá vận chuyển, phải khớp RECOVER_TRANSPORT trong applet. */
+    public static final byte[] RECOVER_TRANSPORT = "VAULT-RECOV-TRAN".getBytes(StandardCharsets.US_ASCII);
+
+    /**
+     * blob gửi kèm ADMIN_RECOVER = AES-ECB(K_tran, recoveryKey),
+     * K_tran = SHA256("VAULT-RECOV-TRAN" | adminKey)[0..15]. Server Go tính đúng như vậy.
+     */
+    public static byte[] recoveryBlob(byte[] adminKey, byte[] recoveryKey) throws Exception {
+        java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
+        sha.update(RECOVER_TRANSPORT);
+        byte[] kTran = java.util.Arrays.copyOf(sha.digest(adminKey), 16);
+        javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/ECB/NoPadding");
+        c.init(javax.crypto.Cipher.ENCRYPT_MODE, new javax.crypto.spec.SecretKeySpec(kTran, "AES"));
+        return c.doFinal(recoveryKey);
     }
 
     /** Phản hồi admin = AES-128-CBC(adminKey, IV = 0, challenge) = AES-ECB vì chỉ có 1 khối. */

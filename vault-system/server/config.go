@@ -77,34 +77,38 @@ func loadDotEnv(path string) {
 //   - JWTSecret: ký token đăng nhập.
 //   - AdminMasterKey: khoá chủ để dẫn xuất adminKey riêng cho từng thẻ.
 //     MẤT FILE NÀY = không còn quản trị (khoá / thu hồi trên thẻ) được các thẻ đã phát hành.
+//   - RecoveryMasterKey: khoá chủ để dẫn xuất recoveryKey riêng cho từng thẻ (khôi phục khi chủ thẻ
+//     quên cả PIN lẫn PUK). Tách riêng khỏi AdminMasterKey: lộ một khoá không kéo theo khoá kia.
+//     Ai có khoá này cộng với thẻ trong tay thì mở được két, nên phải giữ kỹ như AdminMasterKey.
 type Secrets struct {
-	JWTSecret      []byte
-	AdminMasterKey []byte
+	JWTSecret         []byte
+	AdminMasterKey    []byte
+	RecoveryMasterKey []byte
 }
 
 type secretsFile struct {
-	Note           string `json:"note"`
-	JWTSecret      string `json:"jwtSecret"`
-	AdminMasterKey string `json:"adminMasterKey"`
+	Note              string `json:"note"`
+	JWTSecret         string `json:"jwtSecret"`
+	AdminMasterKey    string `json:"adminMasterKey"`
+	RecoveryMasterKey string `json:"recoveryMasterKey,omitempty"`
 }
 
 func loadOrCreateSecrets(path string) (*Secrets, error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		sf := secretsFile{
-			Note:           "Khoa bi mat cua Vault server. Hay sao luu file nay; mat no thi khong quan tri duoc cac the da phat hanh.",
-			JWTSecret:      randomHex(32),
-			AdminMasterKey: randomHex(32),
+			Note:              "Khoa bi mat cua Vault server. Hay sao luu file nay; mat no thi khong quan tri va khong khoi phuc duoc cac the da phat hanh.",
+			JWTSecret:         randomHex(32),
+			AdminMasterKey:    randomHex(32),
+			RecoveryMasterKey: randomHex(32),
 		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return nil, err
 		}
-		out, _ := json.MarshalIndent(sf, "", "  ")
-		if err := os.WriteFile(path, out, 0o600); err != nil {
+		if b, err = writeSecrets(path, sf); err != nil {
 			return nil, err
 		}
 		log.Printf("Đã tạo file khoá bí mật mới: %s (hãy sao lưu file này)", path)
-		b = out
 	} else if err != nil {
 		return nil, err
 	}
@@ -112,12 +116,27 @@ func loadOrCreateSecrets(path string) (*Secrets, error) {
 	if err := json.Unmarshal(b, &sf); err != nil {
 		return nil, fmt.Errorf("đọc %s: %w", path, err)
 	}
+	// File tạo từ trước khi có tính năng khôi phục: bổ sung RecoveryMasterKey, giữ nguyên các khoá cũ.
+	// Thẻ phát hành trước đó không có bản bọc khôi phục nên không khôi phục được dù có khoá này.
+	if sf.RecoveryMasterKey == "" {
+		sf.RecoveryMasterKey = randomHex(32)
+		if _, err := writeSecrets(path, sf); err != nil {
+			return nil, err
+		}
+		log.Printf("Đã thêm recoveryMasterKey vào %s (hãy sao lưu lại file này)", path)
+	}
 	jwtKey, err1 := hex.DecodeString(sf.JWTSecret)
 	master, err2 := hex.DecodeString(sf.AdminMasterKey)
-	if err1 != nil || err2 != nil || len(jwtKey) < 32 || len(master) < 16 {
+	recovery, err3 := hex.DecodeString(sf.RecoveryMasterKey)
+	if err1 != nil || err2 != nil || err3 != nil || len(jwtKey) < 32 || len(master) < 16 || len(recovery) < 16 {
 		return nil, fmt.Errorf("file %s không hợp lệ", path)
 	}
-	return &Secrets{JWTSecret: jwtKey, AdminMasterKey: master}, nil
+	return &Secrets{JWTSecret: jwtKey, AdminMasterKey: master, RecoveryMasterKey: recovery}, nil
+}
+
+func writeSecrets(path string, sf secretsFile) ([]byte, error) {
+	out, _ := json.MarshalIndent(sf, "", "  ")
+	return out, os.WriteFile(path, out, 0o600)
 }
 
 func randomHex(n int) string {

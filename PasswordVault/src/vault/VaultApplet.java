@@ -30,7 +30,7 @@ import javacardx.crypto.Cipher;
  *
  *  Phát hành, trạng thái
  *   0x01 GET_VERSION    -> "VAULT 1.0"
- *   0x10 ISSUE          cardId(8) | lenPIN | PIN | lenPUK | PUK | adminKey(16)
+ *   0x10 ISSUE          cardId(8) | lenPIN | PIN | lenPUK | PUK | adminKey(16) | recoveryKey(16)
  *   0x11 GET_STATUS     -> state | cardId(8) | pinTriesLeft | pukTriesLeft
  *   0x12 GET_PUBKEY     P1 = 0, 1: nửa đầu / nửa sau modulus; P1 = 2: số mũ
  *  PIN, PUK, phiên
@@ -67,11 +67,17 @@ import javacardx.crypto.Cipher;
  *                       Thẻ giải mã bằng MK cũ rồi mã hoá lại bằng MK của chính nó.
  *  Admin
  *   0x70 ADMIN_CHALLENGE -> challenge(16)
- *   0x71 ADMIN_AUTH      AES-128-CBC(adminKey, IV = 0, challenge); phải gửi NGAY sau 0x70
- *   0x72 ADMIN_LOCK      P1 = 1 khoá, P1 = 0 mở khoá
- *   0x73 REVOKE          thu hồi vĩnh viễn
+ *   0x71 ADMIN_AUTH      P1 = phạm vi: 0 toàn quyền, 1 chỉ khoá, 2 chỉ mở khoá, 3 chỉ thu hồi.
+ *                        Dữ liệu AES-128-CBC(K, IV = 0, challenge); phải gửi NGAY sau 0x70.
+ *                        K = adminKey (P1 = 0) hoặc SHA256("VAULT-ADM-SCOPE" | P1 | adminKey)[0..15]
+ *   0x72 ADMIN_LOCK      P1 = 1 khoá (phạm vi 0/1), P1 = 0 mở khoá (phạm vi 0/2)
+ *   0x73 REVOKE          thu hồi vĩnh viễn (phạm vi 0/3)
+ *   0x74 ADMIN_RECOVER   AES(K_tran, recoveryKey)(16) | lenPIN | PIN mới | lenPUK | PUK mới
+ *                        với K_tran = SHA256("VAULT-RECOV-TRAN" | adminKey)[0..15].
+ *                        Chỉ chạy khi thẻ Khoá PIN / Khoá PUK, phiên admin toàn quyền. Sai recoveryKey -> 6300
  *
- * Trạng thái thẻ: 00 Chưa phát hành, 01 Hoạt động, 02 Khoá PIN, 03 Khoá admin, 04 Thu hồi, 05 Vô hiệu.
+ * Trạng thái thẻ: 00 Chưa phát hành, 01 Hoạt động, 02 Khoá PIN, 03 Khoá admin, 04 Thu hồi,
+ *                 05 Vô hiệu (chỉ còn ở applet cũ), 06 Khoá PUK (chờ admin khôi phục).
  *
  * =====================================================================
  * HƯỚNG DẪN ĐỌC (phần chú thích thêm để học)
@@ -89,6 +95,7 @@ import javacardx.crypto.Cipher;
  *
  *     PIN --SHA256(pinKekSalt | PIN)[0..15]--> KEK_PIN --AES--> mkByPin  (EEPROM)
  *     PUK --SHA256(pukKekSalt | PUK)[0..15]--> KEK_PUK --AES--> mkByPuk  (EEPROM)
+ *     recoveryKey (chỉ server tính được) ---------------AES--> mkByRecovery (EEPROM)
  *                                                                  |
  *                                       gỡ bọc khi VERIFY_PIN đúng  |
  *                                                                  v
@@ -105,7 +112,12 @@ import javacardx.crypto.Cipher;
  *   - KEK (Key Encryption Key) không được lưu: mỗi lần cần thì tính lại từ PIN/PUK.
  *   - Đổi PIN: chỉ bọc lại MK bằng KEK mới (16 byte), không phải mã hoá lại cả két.
  *   - Quên PIN: dùng PUK gỡ bọc mkByPuk -> có lại MK -> đặt PIN mới. Dữ liệu không mất.
- *   - Thu hồi / vô hiệu thẻ: xoá mkByPin và mkByPuk -> không ai lấy lại được MK -> toàn bộ
+ *   - Quên cả PIN lẫn PUK: admin gửi recoveryKey (ADMIN_RECOVER) -> thẻ gỡ bọc mkByRecovery,
+ *     kiểm tra bằng mkCheck = AES(MK, "VAULTRECOVERCHK!") rồi bọc lại MK bằng PIN, PUK mới.
+ *     recoveryKey = HMAC-SHA256(RecoveryMasterKey, "VAULT-RECOVERY-KEY" | cardId)[0..15]. Thẻ
+ *     KHÔNG lưu nó: chỉ nhận lúc ISSUE (để bọc) và lúc ADMIN_RECOVER (để gỡ), dùng xong xoá khỏi RAM.
+ *     Không bọc MK bằng adminKey, vì adminKey nằm sẵn trong EEPROM: đọc được EEPROM là gỡ được MK.
+ *   - Thu hồi thẻ: xoá mkByPin, mkByPuk, mkByRecovery -> không ai lấy lại được MK -> toàn bộ
  *     dữ liệu coi như đã bị xoá (crypto-erase) mà không cần xoá từng byte của két.
  *   - Kiểm tra PIN: thẻ lưu pinHash = SHA256(pinSalt | PIN) và so sánh HASH, không lưu PIN.
  *
@@ -124,9 +136,11 @@ import javacardx.crypto.Cipher;
  *   00 Chưa phát hành --ISSUE-----------------> 01 Hoạt động
  *   01 Hoạt động      --sai PIN 3 lần---------> 02 Khoá PIN
  *   02 Khoá PIN       --UNBLOCK_PUK đúng------> 01 Hoạt động
- *   01, 02            --sai PUK 5 lần---------> 05 Vô hiệu (vĩnh viễn, MK bị xoá)
+ *   01, 02            --sai PUK 5 lần---------> 06 Khoá PUK (xoá mkByPin, mkByPuk; giữ mkByRecovery)
+ *   02, 06            --ADMIN_RECOVER---------> 01 Hoạt động (PIN mới, PUK mới, dữ liệu còn nguyên)
  *   01 <-> 03         ADMIN_LOCK: P1 = 1 khoá, P1 = 0 mở (cần xác thực admin)
- *   01, 02, 03        --REVOKE (cần admin)----> 04 Thu hồi (vĩnh viễn, MK bị xoá)
+ *   01, 02, 03, 06    --REVOKE (cần admin)----> 04 Thu hồi (vĩnh viễn, mọi bản bọc MK bị xoá)
+ *   05 Vô hiệu: applet cũ chuyển vào đây khi sai PUK 5 lần; applet này không còn đi vào 05.
  *
  * ---------------------------------------------------------------------
  * 4) ĐỊNH DẠNG DỮ LIỆU HAY GẶP
@@ -178,6 +192,7 @@ public class VaultApplet extends Applet {
     private static final byte INS_ADMIN_AUTH      = (byte) 0x71;
     private static final byte INS_ADMIN_LOCK      = (byte) 0x72;
     private static final byte INS_REVOKE          = (byte) 0x73;
+    private static final byte INS_ADMIN_RECOVER   = (byte) 0x74;
 
     // ============================== Trạng thái thẻ ==============================
     // Giá trị của field cardState (EEPROM). Sơ đồ chuyển trạng thái: xem mục 3 ở đầu file.
@@ -186,7 +201,10 @@ public class VaultApplet extends Applet {
     private static final byte STATE_PIN_BLOCKED  = (byte) 0x02;
     private static final byte STATE_ADMIN_LOCKED = (byte) 0x03;
     private static final byte STATE_REVOKED      = (byte) 0x04;
+    /** Applet cũ: sai PUK 5 lần là vô hiệu vĩnh viễn. Applet này không còn chuyển vào trạng thái này. */
     private static final byte STATE_DISABLED     = (byte) 0x05;
+    /** Sai PUK 5 lần: PIN, PUK không dùng được nữa, chỉ admin khôi phục được (ADMIN_RECOVER). */
+    private static final byte STATE_PUK_BLOCKED  = (byte) 0x06;
 
     // ============================== Mã lỗi SW ==============================
     // Đặt tên mới cho dễ đọc; phần lớn chỉ là "bí danh" của hằng số có sẵn trong ISO7816
@@ -305,6 +323,17 @@ public class VaultApplet extends Applet {
     /** Hằng số 16 byte; AES(MK, hằng số) cho biết passphrase có gỡ ra đúng MK hay không. */
     private static final byte[] BACKUP_CHECK = { 'V', 'A', 'U', 'L', 'T', 'B', 'A', 'C', 'K', 'U', 'P',
             'C', 'H', 'E', 'C', 'K' };
+    /** Hằng số 16 byte; mkCheck = AES(MK, hằng số) cho biết recoveryKey có gỡ ra đúng MK hay không. */
+    private static final byte[] RECOVER_CHECK = { 'V', 'A', 'U', 'L', 'T', 'R', 'E', 'C', 'O', 'V', 'E',
+            'R', 'C', 'H', 'K', '!' };
+    /**
+     * Nhãn 16 byte để suy ra khoá vận chuyển K_tran = SHA256(nhãn | adminKey)[0..15]. recoveryKey gửi
+     * lên thẻ ở ADMIN_RECOVER được mã hoá bằng K_tran, không phải bằng adminKey trực tiếp: adminKey
+     * đã dùng cho challenge-response AES (agent nhận được AES(adminKey, challenge) mỗi lần xác thực).
+     * Dùng SHA-256 thay vì AES nên không ai lấy được K_tran từ các phản hồi AES đó.
+     */
+    private static final byte[] RECOVER_TRANSPORT = { 'V', 'A', 'U', 'L', 'T', '-', 'R', 'E', 'C', 'O', 'V',
+            '-', 'T', 'R', 'A', 'N' };
 
     // Bit trong session[0]
     // Mỗi cờ là một bit riêng (giá trị 1, 2, 4, 8, 16, 32) nên có thể gom 6 cờ vào 1 byte.
@@ -319,7 +348,16 @@ public class VaultApplet extends Applet {
     private static final byte SES_BACKUP = (byte) 0x10;  // đã BACKUP_BEGIN
     private static final byte SES_RESTORE = (byte) 0x20; // đã RESTORE_BEGIN, MK cũ nằm trong restoreMk
 
-    private static final byte[] VERSION = { 'V', 'A', 'U', 'L', 'T', ' ', '1', '.', '0' };
+    // Phạm vi quyền admin (P1 của ADMIN_AUTH, lưu ở session[1]). Xem adminAuth.
+    private static final byte ADMIN_SCOPE_FULL = (byte) 0;   // toàn quyền: agent tại quầy
+    private static final byte ADMIN_SCOPE_LOCK = (byte) 1;   // chỉ ADMIN_LOCK P1 = 1
+    private static final byte ADMIN_SCOPE_UNLOCK = (byte) 2; // chỉ ADMIN_LOCK P1 = 0
+    private static final byte ADMIN_SCOPE_REVOKE = (byte) 3; // chỉ REVOKE
+    /** Nhãn 15 byte; khoá phạm vi = SHA256(nhãn | phạm vi | adminKey)[0..15]. */
+    private static final byte[] ADMIN_SCOPE_LABEL = { 'V', 'A', 'U', 'L', 'T', '-', 'A', 'D', 'M', '-', 'S', 'C',
+            'O', 'P', 'E' };
+
+    private static final byte[] VERSION ={ 'V', 'A', 'U', 'L', 'T', ' ', '1', '.', '0' };
     // Tiền tố thẻ tự thêm vào trước challenge khi ký (xem internalAuth)
     private static final byte[] AUTH_PREFIX = { 'V', 'A', 'U', 'L', 'T', 'A', 'U', 'T', 'H' };
 
@@ -329,7 +367,7 @@ public class VaultApplet extends Applet {
     // "final" với mảng: biến luôn trỏ tới 1 mảng duy nhất tạo trong constructor; nội dung vẫn sửa được.
     // Biến đơn (cardState, pinTriesLeft...) không final vì giá trị phải thay đổi.
 
-    // Trạng thái vòng đời (00..05) và mã thẻ 8 ký tự
+    // Trạng thái vòng đời (00..06) và mã thẻ 8 ký tự
     private byte cardState;
     private final byte[] cardId;
 
@@ -355,6 +393,12 @@ public class VaultApplet extends Applet {
     /** Master Key bọc bằng KEK dẫn xuất từ PIN / từ PUK. */
     private final byte[] mkByPin;
     private final byte[] mkByPuk;
+    /**
+     * Bản bọc thứ ba: mkByRecovery = AES(recoveryKey, MK), mkCheck = AES(MK, RECOVER_CHECK).
+     * Chỉ dùng ở ADMIN_RECOVER. Giữ lại khi Khoá PUK, chỉ xoá khi thu hồi.
+     */
+    private final byte[] mkByRecovery;
+    private final byte[] mkCheck;
 
     // adminKey  : khoá AES 16 byte chung giữa thẻ và máy chủ quản trị, nạp lúc ISSUE.
     //             Admin chứng minh mình biết khoá này qua challenge-response (0x70, 0x71).
@@ -382,7 +426,7 @@ public class VaultApplet extends Applet {
     // ============================== Transient (RAM, mất khi deselect) ==============================
     // Tất cả là CLEAR_ON_DESELECT: tự xoá về 0 khi chọn applet khác hoặc rút thẻ.
     // RAM trên thẻ rất ít (thường 1-4 KB) nên chỉ có vài bộ đệm, dùng đi dùng lại cho mọi lệnh.
-    //   session : 1 byte chứa các cờ SES_xxx của phiên
+    //   session : [0] các cờ SES_xxx của phiên, [1] phạm vi quyền admin (ADMIN_SCOPE_xxx, chỉ có nghĩa khi bật SES_ADMIN)
     //   sigBuf  : giữ chữ ký RSA 256 byte giữa INTERNAL_AUTH và 2 lần GET_SIGNATURE
     //   scratch : bộ đệm nháp đa năng (bản rõ, hash, MK tạm...). Luôn được xoá sau khi dùng
     //             (clearScratch) để dữ liệu nhạy cảm không nằm lại trong RAM.
@@ -416,8 +460,9 @@ public class VaultApplet extends Applet {
 
     // Bố cục scratch dùng trong ISSUE / CHANGE_PIN / UNBLOCK_PUK.
     //
-    //   0      16        32           48         80         96        112          128        160        176      208
-    //   [ MK ][pinSalt][pinKekSalt][ pinHash  ][mkByPin][pukSalt][pukKekSalt][ pukHash  ][mkByPuk][  TMP  ]
+    //   0      16        32           48         80         96        112          128        160        176      208           224       240
+    //   [ MK ][pinSalt][pinKekSalt][ pinHash  ][mkByPin][pukSalt][pukKekSalt][ pukHash  ][mkByPuk][  TMP  ][mkByRecovery][mkCheck]
+    //   (mkByRecovery, mkCheck chỉ dùng ở ISSUE)
     //
     // Lý do tính trước vào RAM: các bước tính toán (băm, AES, sinh ngẫu nhiên) khá lâu và có thể
     // lỗi giữa chừng. Tính xong hết trong RAM rồi mới chép sang EEPROM trong 1 transaction ngắn
@@ -433,6 +478,8 @@ public class VaultApplet extends Applet {
     private static final short S_PUK_HASH    = 128; // 32
     private static final short S_MK_BY_PUK   = 160; // 16
     private static final short S_TMP         = 176; // 32  hash / KEK tạm
+    private static final short S_MK_BY_REC   = 208; // 16
+    private static final short S_MK_CHECK    = 224; // 16
     private static final short BUF_LEN       = 256;
 
     /**
@@ -451,6 +498,8 @@ public class VaultApplet extends Applet {
         pukKekSalt = new byte[SALT_LEN];
         mkByPin = new byte[KEY_LEN];
         mkByPuk = new byte[KEY_LEN];
+        mkByRecovery = new byte[KEY_LEN];
+        mkCheck = new byte[KEY_LEN];
         profileBlob = new byte[BLOB_MAX];
         avatarBlob = new byte[(short) (AVATAR_MAX_CHUNKS * BLOB_MAX)];
         avatarLens = new byte[AVATAR_MAX_CHUNKS];
@@ -481,7 +530,7 @@ public class VaultApplet extends Applet {
         //   event  : khi nào mảng tự bị xoá về 0. CLEAR_ON_DESELECT = khi applet bị bỏ chọn
         //            (chọn applet khác, rút thẻ); CLEAR_ON_RESET = chỉ khi thẻ mất điện / reset
         // Biến (session, scratch...) vẫn là field persistent, chỉ NỘI DUNG mảng là nằm trong RAM.
-        session = JCSystem.makeTransientByteArray((short) 1, JCSystem.CLEAR_ON_DESELECT);
+        session = JCSystem.makeTransientByteArray((short) 2, JCSystem.CLEAR_ON_DESELECT);
         sigBuf = JCSystem.makeTransientByteArray(RSA_LEN, JCSystem.CLEAR_ON_DESELECT);
         scratch = JCSystem.makeTransientByteArray(BUF_LEN, JCSystem.CLEAR_ON_DESELECT);
         work = JCSystem.makeTransientByteArray(BUF_LEN, JCSystem.CLEAR_ON_DESELECT);
@@ -602,6 +651,7 @@ public class VaultApplet extends Applet {
         case INS_ADMIN_AUTH:      adminAuth(apdu); return;
         case INS_ADMIN_LOCK:      adminLock(apdu); return;
         case INS_REVOKE:          revoke(); return;
+        case INS_ADMIN_RECOVER:   adminRecover(apdu); return;
         default:
             ISOException.throwIt(ISO7816.SW_INS_NOT_SUPPORTED);
         }
@@ -612,11 +662,11 @@ public class VaultApplet extends Applet {
     // =====================================================================
 
     /**
-     * 0x10 ISSUE - phát hành thẻ: nạp mã thẻ, PIN, PUK, khoá admin; sinh RSA và Master Key.
-     * Chỉ làm được 1 lần (khi thẻ đang "Chưa phát hành").
+     * 0x10 ISSUE - phát hành thẻ: nạp mã thẻ, PIN, PUK, khoá admin; sinh RSA và Master Key;
+     * bọc MK bằng PIN, PUK và recoveryKey. Chỉ làm được 1 lần (khi thẻ đang "Chưa phát hành").
      *
-     * Ví dụ data (40 byte): "SC000001" | 06 "123456" | 08 "12345678" | 16 byte adminKey
-     *   53 43 30 30 30 30 30 31  06 31 32 33 34 35 36  08 31 32 33 34 35 36 37 38  [16 byte]
+     * Ví dụ data (56 byte): "SC000001" | 06 "123456" | 08 "12345678" | 16 byte adminKey | 16 byte recoveryKey
+     *   53 43 30 30 30 30 30 31  06 31 32 33 34 35 36  08 31 32 33 34 35 36 37 38  [16 byte]  [16 byte]
      */
     private void issue(APDU apdu) {
         if (cardState != STATE_UNISSUED) {
@@ -629,7 +679,7 @@ public class VaultApplet extends Applet {
         short off = ISO7816.OFFSET_CDATA;
         short end = (short) (off + lc);
 
-        // ---- Tách và kiểm tra dữ liệu: cardId(8) | lenPIN | PIN | lenPUK | PUK | adminKey(16)
+        // ---- Tách và kiểm tra dữ liệu: cardId(8) | lenPIN | PIN | lenPUK | PUK | adminKey(16) | recoveryKey(16)
         // Mỗi trường chỉ ghi lại VỊ TRÍ (xxOff) và độ dài, không chép đi đâu - tiết kiệm RAM.
         // cardId: 8 byte cố định
         short cardIdOff = off;
@@ -650,8 +700,10 @@ public class VaultApplet extends Applet {
         short pukLen = (short) (buf[off++] & 0xFF);
         short pukOff = off;
         off += pukLen;
-        // adminKey: 16 byte cố định ở cuối
+        // adminKey, recoveryKey: mỗi khoá 16 byte cố định ở cuối
         short adminKeyOff = off;
+        off += KEY_LEN;
+        short recoveryKeyOff = off;
         off += KEY_LEN;
         // Đọc xong phải đúng tới cuối dữ liệu, thừa hay thiếu đều là sai định dạng
         if (off != end) {
@@ -684,6 +736,16 @@ public class VaultApplet extends Applet {
         deriveCredential(buf, pinOff, pinLen, S_PIN_SALT, S_PIN_KEKSALT, S_PIN_HASH, S_MK_BY_PIN);
         // Từ PUK: tương tự, ghi vào các vùng S_PUK_xxx. Hai bản bọc mkByPin, mkByPuk chứa CÙNG một MK.
         deriveCredential(buf, pukOff, pukLen, S_PUK_SALT, S_PUK_KEKSALT, S_PUK_HASH, S_MK_BY_PUK);
+        // Bản bọc thứ ba bằng recoveryKey (của server) để admin khôi phục khi quên cả PIN lẫn PUK:
+        //   mkByRecovery = AES(recoveryKey, MK) -> scratch[S_MK_BY_REC]
+        //   mkCheck      = AES(MK, RECOVER_CHECK) -> scratch[S_MK_CHECK]
+        // Thẻ không lưu recoveryKey: dùng xong là xoá khỏi kekKey và bộ đệm APDU.
+        kekKey.setKey(buf, recoveryKeyOff);
+        aesCbc.init(kekKey, Cipher.MODE_ENCRYPT);
+        aesCbc.doFinal(scratch, S_MK, KEY_LEN, scratch, S_MK_BY_REC);
+        kekKey.clearKey();
+        Util.arrayFillNonAtomic(buf, recoveryKeyOff, KEY_LEN, (byte) 0);
+        computeMkCheck(S_MK_CHECK);
 
         // ---- Ghi tất cả vào EEPROM trong một transaction
         // TRANSACTION: mọi lệnh ghi EEPROM giữa beginTransaction() và commitTransaction() hoặc là
@@ -695,19 +757,9 @@ public class VaultApplet extends Applet {
         JCSystem.beginTransaction();
         Util.arrayCopy(buf, cardIdOff, cardId, (short) 0, CARD_ID_LEN);
         storePinCredential();
-        // Util.arrayCopy(src, srcOff, dest, destOff, length): chép length byte
-        //   từ src[srcOff .. srcOff+length) sang dest[destOff .. destOff+length)
-        //   src, srcOff   : mảng nguồn và vị trí bắt đầu đọc
-        //   dest, destOff : mảng đích và vị trí bắt đầu ghi
-        //   length        : số byte cần chép
-        // Ví dụ dòng ngay dưới: chép 16 byte (SALT_LEN) từ scratch[96..111] (S_PUK_SALT = 96, RAM)
-        // sang pukSalt[0..15] (EEPROM). Các dòng tiếp theo cũng y như vậy, chỉ khác vùng
-        // nguồn trong scratch, mảng đích và độ dài.
-        // (Hàm trả về destOff + length, tức vị trí ngay sau byte cuối vừa ghi - ở đây không dùng.)
-        Util.arrayCopy(scratch, S_PUK_SALT, pukSalt, (short) 0, SALT_LEN);
-        Util.arrayCopy(scratch, S_PUK_KEKSALT, pukKekSalt, (short) 0, SALT_LEN);
-        Util.arrayCopy(scratch, S_PUK_HASH, pukHash, (short) 0, HASH_LEN);
-        Util.arrayCopy(scratch, S_MK_BY_PUK, mkByPuk, (short) 0, KEY_LEN);
+        storePukCredential();
+        Util.arrayCopy(scratch, S_MK_BY_REC, mkByRecovery, (short) 0, KEY_LEN);
+        Util.arrayCopy(scratch, S_MK_CHECK, mkCheck, (short) 0, KEY_LEN);
         pinTriesLeft = PIN_TRIES_MAX;
         pukTriesLeft = PUK_TRIES_MAX;
         // Đổi trạng thái sau cùng: thẻ chỉ "Hoạt động" khi mọi thứ ở trên đã ghi xong
@@ -849,7 +901,7 @@ public class VaultApplet extends Applet {
     /**
      * 0x22 UNBLOCK_PUK - quên PIN / PIN bị khoá: dùng PUK để đặt PIN mới mà KHÔNG mất dữ liệu
      * (vì mkByPuk cũng chứa cùng MK). Dùng được khi thẻ Hoạt động hoặc Khoá PIN.
-     * Sai PUK 5 lần -> thẻ Vô hiệu vĩnh viễn, MK bị xoá.
+     * Sai PUK 5 lần -> Khoá PUK: xoá mkByPin, mkByPuk; chỉ admin khôi phục được (ADMIN_RECOVER).
      */
     private void unblockPuk(APDU apdu) {
         if (cardState != STATE_ACTIVE && cardState != STATE_PIN_BLOCKED) {
@@ -881,9 +933,9 @@ public class VaultApplet extends Applet {
         // Kiểm tra PUK - giảm bộ đếm TRƯỚC khi so sánh (chống rút thẻ giữa chừng)
         // ("Tearing": kẻ gian rút thẻ ngay khi biết so sánh sai để bộ đếm chưa kịp ghi. Trừ trước,
         //  đúng thì mới đặt lại, nên lượt thử luôn bị tính. Xem thêm checkPinOrThrow.)
-        // Không dùng chung checkPinOrThrow vì PUK hết lượt thì xử lý khác: vô hiệu thẻ.
+        // Không dùng chung checkPinOrThrow vì PUK hết lượt thì xử lý khác: chuyển sang Khoá PUK.
         if (pukTriesLeft == 0) {
-            wipeKeysAndSetState(STATE_DISABLED);
+            wipeKeysAndSetState(STATE_PUK_BLOCKED);
             ISOException.throwIt(SW_BLOCKED);
         }
         // Ghi 1 byte field persistent là nguyên tử (atomic) dù không có transaction
@@ -896,7 +948,7 @@ public class VaultApplet extends Applet {
         if (Util.arrayCompare(scratch, S_TMP, pukHash, (short) 0, HASH_LEN) != 0) {
             clearScratch();
             if (pukTriesLeft == 0) {
-                wipeKeysAndSetState(STATE_DISABLED);
+                wipeKeysAndSetState(STATE_PUK_BLOCKED);
                 ISOException.throwIt(SW_BLOCKED);
             }
             ISOException.throwIt((short) (SW_WRONG_CODE_BASE | pukTriesLeft));
@@ -1589,8 +1641,19 @@ public class VaultApplet extends Applet {
     }
 
     /**
-     * 0x71 ADMIN_AUTH: dữ liệu = AES-128-CBC(adminKey, IV = 0, challenge). Mỗi challenge chỉ dùng 1 lần.
-     * (Bước 2-3 của xác thực admin, xem ADMIN_CHALLENGE.)
+     * 0x71 ADMIN_AUTH: P1 = phạm vi quyền admin; dữ liệu = AES-128-CBC(K, IV = 0, challenge).
+     * Mỗi challenge chỉ dùng 1 lần. (Bước 2-3 của xác thực admin, xem ADMIN_CHALLENGE.)
+     *   P1 = 0 toàn quyền       : K = adminKey (agent tại quầy, server cấp bằng token admin)
+     *   P1 = 1 chỉ khoá         : K = SHA256("VAULT-ADM-SCOPE" | 01 | adminKey)[0..15]
+     *   P1 = 2 chỉ mở khoá      : ... | 02 | ...
+     *   P1 = 3 chỉ thu hồi      : ... | 03 | ...
+     *
+     * Vì sao có phạm vi: khi thẻ có thao tác chờ, APP người dùng xin server phản hồi cho challenge
+     * (luồng đồng bộ). Server không biết challenge đó có thật do thẻ sinh ra không, nên app có thể xin
+     * phản hồi cho bất kỳ 16 byte nào. Nếu phản hồi luôn là AES(adminKey, ...) thì app có toàn quyền
+     * admin: đang chờ KHOÁ mà app lại MỞ KHOÁ cũng được. Với phạm vi, server chỉ tính bằng khoá của
+     * đúng thao tác đang chờ; khoá đó suy ra bằng SHA-256 nên không đổi được sang adminKey hay phạm vi
+     * khác. App làm được nhiều nhất là đúng việc admin đã ra lệnh.
      */
     private void adminAuth(APDU apdu) {
         if ((session[0] & SES_CHAL) == 0) {
@@ -1600,20 +1663,37 @@ public class VaultApplet extends Applet {
         // bị dùng -> kẻ gian không được thử nhiều câu trả lời cho cùng 1 challenge.
         session[0] &= (byte) ~SES_CHAL;
         byte[] buf = apdu.getBuffer();
+        byte scope = buf[ISO7816.OFFSET_P1];
+        if (scope < ADMIN_SCOPE_FULL || scope > ADMIN_SCOPE_REVOKE) {
+            ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
+        }
         short lc = receive(apdu);
         if (lc != ADMIN_CHAL_LEN) {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
-        // Thẻ tự tính câu trả lời đúng = AES(adminKey, challenge) vào scratch[0..15], rồi so với dữ liệu gửi lên
-        aesCbc.init(adminKey, Cipher.MODE_ENCRYPT);
-        aesCbc.doFinal(adminChallenge, (short) 0, ADMIN_CHAL_LEN, scratch, (short) 0);
-        boolean ok = Util.arrayCompare(scratch, (short) 0, buf, ISO7816.OFFSET_CDATA, ADMIN_CHAL_LEN) == 0;
-        // Xoá challenge và câu trả lời đúng khỏi RAM trước khi báo kết quả
+        // Chọn khoá theo phạm vi. Bố cục scratch tạm: [0..15] nhãn | phạm vi, [16..31] adminKey,
+        // [32..63] hash, [64..79] câu trả lời đúng.
+        AESKey key = adminKey;
+        if (scope != ADMIN_SCOPE_FULL) {
+            Util.arrayCopyNonAtomic(ADMIN_SCOPE_LABEL, (short) 0, scratch, (short) 0, (short) ADMIN_SCOPE_LABEL.length);
+            scratch[15] = scope;
+            adminKey.getKey(scratch, (short) 16);
+            hashWithSalt(scratch, (short) 0, scratch, (short) 16, KEY_LEN, scratch, (short) 32);
+            kekKey.setKey(scratch, (short) 32);
+            key = kekKey;
+        }
+        // Thẻ tự tính câu trả lời đúng = AES(K, challenge) vào scratch[64..79], rồi so với dữ liệu gửi lên
+        aesCbc.init(key, Cipher.MODE_ENCRYPT);
+        aesCbc.doFinal(adminChallenge, (short) 0, ADMIN_CHAL_LEN, scratch, (short) 64);
+        boolean ok = Util.arrayCompare(scratch, (short) 64, buf, ISO7816.OFFSET_CDATA, ADMIN_CHAL_LEN) == 0;
+        // Xoá challenge, khoá phạm vi và câu trả lời đúng khỏi RAM trước khi báo kết quả
         Util.arrayFillNonAtomic(adminChallenge, (short) 0, ADMIN_CHAL_LEN, (byte) 0);
-        Util.arrayFillNonAtomic(scratch, (short) 0, ADMIN_CHAL_LEN, (byte) 0);
+        kekKey.clearKey();
+        clearScratch();
         if (!ok) {
             ISOException.throwIt(SW_NOT_AUTH);
         }
+        session[1] = scope;
         session[0] |= SES_ADMIN;
     }
 
@@ -1624,8 +1704,10 @@ public class VaultApplet extends Applet {
      * Ghi 1 byte cardState là nguyên tử nên không cần transaction.
      */
     private void adminLock(APDU apdu) {
-        requireAdmin();
         byte p1 = apdu.getBuffer()[ISO7816.OFFSET_P1];
+        // Khoá cần phạm vi "khoá", mở cần phạm vi "mở khoá" (hoặc toàn quyền). P1 lạ thì đòi toàn quyền
+        // rồi mới báo 6A86, để không lộ thông tin cho phiên không đủ quyền.
+        requireAdmin(p1 == 1 ? ADMIN_SCOPE_LOCK : p1 == 0 ? ADMIN_SCOPE_UNLOCK : ADMIN_SCOPE_FULL);
         if (p1 == 1) {
             if (cardState == STATE_ACTIVE) {
                 cardState = STATE_ADMIN_LOCKED;
@@ -1648,13 +1730,95 @@ public class VaultApplet extends Applet {
 
     /**
      * 0x73 REVOKE: thu hồi vĩnh viễn, xoá MK đã bọc nên dữ liệu không giải mã được nữa.
-     * (Crypto-erase: xoá 32 byte mkByPin + mkByPuk là đủ, thay vì xoá hơn 13 KB dữ liệu.)
+     * (Crypto-erase: xoá 64 byte mkByPin + mkByPuk + mkByRecovery + mkCheck là đủ, thay vì xoá
+     *  hơn 13 KB dữ liệu.) Thu hồi được cả thẻ đang Khoá PUK.
      * Không có lệnh nào đưa thẻ ra khỏi trạng thái Thu hồi.
      */
     private void revoke() {
-        requireAdmin();
+        requireAdmin(ADMIN_SCOPE_REVOKE);
         requireIssuedAlive();
         wipeKeysAndSetState(STATE_REVOKED);
+    }
+
+    /**
+     * 0x74 ADMIN_RECOVER: chủ thẻ quên cả PIN lẫn PUK. Admin (tại quầy, sau khi xác minh danh tính)
+     * gửi recoveryKey để thẻ lấy lại MK, rồi đặt PIN và PUK mới. Dữ liệu trong két còn nguyên.
+     *   Data: AES(K_tran, recoveryKey)(16) | lenPIN | PIN mới | lenPUK | PUK mới
+     *   K_tran = SHA256(RECOVER_TRANSPORT | adminKey)[0..15]: recoveryKey không đi dạng rõ trên đường truyền.
+     * Điều kiện: phiên admin (6982) và thẻ đang Khoá PIN hoặc Khoá PUK (6985). Không cho chạy khi
+     * thẻ Hoạt động / Khoá admin, để admin không lặng lẽ đổi PIN của một thẻ đang dùng bình thường.
+     * Sai recoveryKey -> 6300, thẻ không đổi gì.
+     *
+     * Vì sao cần mkCheck: qua được ADMIN_AUTH chỉ chứng minh bên kia biết adminKey, không chứng minh
+     * recoveryKey đúng. Sai recoveryKey thì giải mã ra MK rác; không kiểm mà bọc MK rác bằng PIN mới
+     * thì dữ liệu mất vĩnh viễn. Lệnh này cần phiên admin TOÀN QUYỀN (P1 = 0, chỉ server cấp bằng token
+     * admin), nên app với phiên phạm vi hẹp của luồng đồng bộ không chạy được.
+     */
+    private void adminRecover(APDU apdu) {
+        requireAdmin(ADMIN_SCOPE_FULL);
+        if (cardState != STATE_PIN_BLOCKED && cardState != STATE_PUK_BLOCKED) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
+        byte[] buf = apdu.getBuffer();
+        short lc = receive(apdu);
+        short off = ISO7816.OFFSET_CDATA;
+        short end = (short) (off + lc);
+
+        // Tách dữ liệu, cách đọc giống ISSUE
+        short blobOff = off;
+        off += KEY_LEN;
+        if (off >= end) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+        short pinLen = (short) (buf[off++] & 0xFF);
+        short pinOff = off;
+        off += pinLen;
+        if (off >= end) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+        short pukLen = (short) (buf[off++] & 0xFF);
+        short pukOff = off;
+        off += pukLen;
+        if (off != end) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+        checkPinFormat(buf, pinOff, pinLen);
+        checkPukFormat(buf, pukOff, pukLen);
+
+        // 1. K_tran = SHA256(RECOVER_TRANSPORT | adminKey)[0..15] -> kekKey
+        //    adminKey.getKey chép giá trị khoá ra scratch[S_MK] (vùng này đang trống), băm vào S_TMP.
+        adminKey.getKey(scratch, S_MK);
+        hashWithSalt(RECOVER_TRANSPORT, scratch, S_MK, KEY_LEN, scratch, S_TMP);
+        kekKey.setKey(scratch, S_TMP);
+        // 2. recoveryKey = giải mã blob bằng K_tran -> scratch[S_MK] (đè lên bản sao adminKey)
+        aesCbc.init(kekKey, Cipher.MODE_DECRYPT);
+        aesCbc.doFinal(buf, blobOff, KEY_LEN, scratch, S_MK);
+        // 3. MK = giải mã mkByRecovery bằng recoveryKey -> scratch[S_MK]
+        kekKey.setKey(scratch, S_MK);
+        aesCbc.init(kekKey, Cipher.MODE_DECRYPT);
+        aesCbc.doFinal(mkByRecovery, (short) 0, KEY_LEN, scratch, S_MK);
+        kekKey.clearKey();
+        // 4. Kiểm tra MK: AES(MK, RECOVER_CHECK) phải bằng mkCheck lưu lúc ISSUE
+        computeMkCheck(S_TMP);
+        if (Util.arrayCompare(scratch, S_TMP, mkCheck, (short) 0, KEY_LEN) != 0) {
+            clearScratch();
+            ISOException.throwIt(SW_VERIFY_FAILED);
+        }
+
+        // 5. MK đúng: bọc lại bằng PIN mới và PUK mới (salt mới), ghi tất cả trong một transaction.
+        //    mkByRecovery giữ nguyên (cùng MK, cùng recoveryKey) nên lần sau vẫn khôi phục được.
+        deriveCredential(buf, pinOff, pinLen, S_PIN_SALT, S_PIN_KEKSALT, S_PIN_HASH, S_MK_BY_PIN);
+        deriveCredential(buf, pukOff, pukLen, S_PUK_SALT, S_PUK_KEKSALT, S_PUK_HASH, S_MK_BY_PUK);
+        JCSystem.beginTransaction();
+        storePinCredential();
+        storePukCredential();
+        pinTriesLeft = PIN_TRIES_MAX;
+        pukTriesLeft = PUK_TRIES_MAX;
+        cardState = STATE_ACTIVE;
+        JCSystem.commitTransaction();
+
+        clearScratch();
+        // Không mở phiên PIN: chủ thẻ đăng nhập lại bằng PIN mới.
     }
 
     // =====================================================================
@@ -1673,16 +1837,26 @@ public class VaultApplet extends Applet {
         }
     }
 
-    /** Lệnh cần quyền admin: phiên đã qua ADMIN_CHALLENGE + ADMIN_AUTH (6982). Độc lập với PIN. */
-    private void requireAdmin() {
+    /**
+     * Lệnh cần quyền admin: phiên đã qua ADMIN_CHALLENGE + ADMIN_AUTH với phạm vi toàn quyền hoặc đúng
+     * phạm vi của lệnh (6982). Độc lập với PIN. Truyền ADMIN_SCOPE_FULL nghĩa là chỉ toàn quyền mới được.
+     */
+    private void requireAdmin(byte scope) {
         if ((session[0] & SES_ADMIN) == 0) {
+            ISOException.throwIt(SW_NOT_AUTH);
+        }
+        if (session[1] != ADMIN_SCOPE_FULL && session[1] != scope) {
             ISOException.throwIt(SW_NOT_AUTH);
         }
     }
 
-    /** Đã phát hành, chưa thu hồi và chưa vô hiệu. */
+    /**
+     * Đã phát hành, chưa thu hồi và chưa vô hiệu. Khoá PUK vẫn tính là "còn sống": thẻ phải ký RSA
+     * được (để app báo trạng thái cho server) và nhận được lệnh admin (khôi phục, thu hồi).
+     */
     private void requireIssuedAlive() {
-        if (cardState != STATE_ACTIVE && cardState != STATE_PIN_BLOCKED && cardState != STATE_ADMIN_LOCKED) {
+        if (cardState != STATE_ACTIVE && cardState != STATE_PIN_BLOCKED && cardState != STATE_ADMIN_LOCKED
+                && cardState != STATE_PUK_BLOCKED) {
             ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
         }
     }
@@ -1757,9 +1931,14 @@ public class VaultApplet extends Applet {
         ISOException.throwIt(SW_BLOCKED);
     }
 
-    /** Xoá MK đã bọc và chuyển sang trạng thái cuối (Thu hồi / Vô hiệu). */
+    /**
+     * Xoá MK đã bọc và chuyển trạng thái:
+     *   Khoá PUK : xoá mkByPin, mkByPuk; GIỮ mkByRecovery, mkCheck để admin khôi phục.
+     *   Thu hồi  : xoá mọi bản bọc -> không ai lấy lại được MK.
+     */
     private void wipeKeysAndSetState(byte state) {
         clearSession();
+        boolean keepRecovery = state == STATE_PUK_BLOCKED;
         // Lưu ý: các hàm *NonAtomic KHÔNG tham gia transaction, nên ở đây ghi từng byte.
         // (Util không có hàm "arrayFill" atomic. Gán từng phần tử thì có tham gia transaction.)
         // Xoá MK đã bọc và đổi trạng thái cùng lúc: không bao giờ có thẻ "Thu hồi" mà MK vẫn còn.
@@ -1767,6 +1946,10 @@ public class VaultApplet extends Applet {
         for (short i = 0; i < KEY_LEN; i++) {
             mkByPin[i] = 0;
             mkByPuk[i] = 0;
+            if (!keepRecovery) {
+                mkByRecovery[i] = 0;
+                mkCheck[i] = 0;
+            }
         }
         cardState = state;
         JCSystem.commitTransaction();
@@ -1826,10 +2009,35 @@ public class VaultApplet extends Applet {
 
     /** Chép thông tin PIN mới từ scratch sang EEPROM. Gọi bên trong transaction. */
     private void storePinCredential() {
+        // Util.arrayCopy(src, srcOff, dest, destOff, length): chép length byte
+        //   từ src[srcOff .. srcOff+length) sang dest[destOff .. destOff+length)
+        //   src, srcOff   : mảng nguồn và vị trí bắt đầu đọc
+        //   dest, destOff : mảng đích và vị trí bắt đầu ghi
+        //   length        : số byte cần chép
+        // Ví dụ dòng ngay dưới: chép 16 byte (SALT_LEN) từ scratch[16..31] (S_PIN_SALT = 16, RAM)
+        // sang pinSalt[0..15] (EEPROM). Các dòng tiếp theo cũng y như vậy, chỉ khác vùng
+        // nguồn trong scratch, mảng đích và độ dài.
+        // (Hàm trả về destOff + length, tức vị trí ngay sau byte cuối vừa ghi - ở đây không dùng.)
         Util.arrayCopy(scratch, S_PIN_SALT, pinSalt, (short) 0, SALT_LEN);
         Util.arrayCopy(scratch, S_PIN_KEKSALT, pinKekSalt, (short) 0, SALT_LEN);
         Util.arrayCopy(scratch, S_PIN_HASH, pinHash, (short) 0, HASH_LEN);
         Util.arrayCopy(scratch, S_MK_BY_PIN, mkByPin, (short) 0, KEY_LEN);
+    }
+
+    /** Chép thông tin PUK mới từ scratch sang EEPROM. Gọi bên trong transaction. */
+    private void storePukCredential() {
+        Util.arrayCopy(scratch, S_PUK_SALT, pukSalt, (short) 0, SALT_LEN);
+        Util.arrayCopy(scratch, S_PUK_KEKSALT, pukKekSalt, (short) 0, SALT_LEN);
+        Util.arrayCopy(scratch, S_PUK_HASH, pukHash, (short) 0, HASH_LEN);
+        Util.arrayCopy(scratch, S_MK_BY_PUK, mkByPuk, (short) 0, KEY_LEN);
+    }
+
+    /** scratch[outOff..outOff+16) = AES(MK, RECOVER_CHECK), với MK rõ đang nằm ở scratch[S_MK]. */
+    private void computeMkCheck(short outOff) {
+        kekKey.setKey(scratch, S_MK);
+        aesCbc.init(kekKey, Cipher.MODE_ENCRYPT);
+        aesCbc.doFinal(RECOVER_CHECK, (short) 0, KEY_LEN, scratch, outOff);
+        kekKey.clearKey();
     }
 
     /**
@@ -2127,6 +2335,7 @@ public class VaultApplet extends Applet {
     /** Đóng phiên: tắt mọi cờ (PIN, admin, chữ ký...) và xoá MK + MK khôi phục khỏi RAM. Dùng cho LOGOUT. */
     private void clearSession() {
         session[0] = 0;
+        session[1] = ADMIN_SCOPE_FULL;
         sessionMk.clearKey();
         restoreMk.clearKey();
     }

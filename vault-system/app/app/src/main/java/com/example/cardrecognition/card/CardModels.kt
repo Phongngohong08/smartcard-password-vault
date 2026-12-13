@@ -8,7 +8,8 @@ enum class CardState(val code: Int, val label: String, val serverName: String) {
     PIN_BLOCKED(0x02, "Khoá PIN", "PIN_BLOCKED"),
     ADMIN_LOCKED(0x03, "Bị admin khoá", "ADMIN_LOCKED"),
     REVOKED(0x04, "Đã thu hồi", "REVOKED"),
-    DISABLED(0x05, "Vô hiệu vĩnh viễn", "DISABLED"),
+    DISABLED(0x05, "Vô hiệu vĩnh viễn", "DISABLED"), // chỉ còn ở thẻ cài applet cũ
+    PUK_BLOCKED(0x06, "Khoá PUK", "PUK_BLOCKED"),     // sai PUK 5 lần, chờ admin khôi phục tại quầy
     UNKNOWN(-1, "Không xác định", "UNKNOWN");
 
     companion object {

@@ -18,7 +18,7 @@ public class Stage2Test {
 
         section("Chưa đăng nhập PIN");
         VaultCard.require(vc.select());
-        VaultCard.require(vc.issue(Fixture.CARD_ID, Fixture.PIN, Fixture.PUK, Fixture.ADMIN_KEY));
+        VaultCard.require(vc.issue(Fixture.CARD_ID, Fixture.PIN, Fixture.PUK, Fixture.ADMIN_KEY, Fixture.RECOVERY_KEY));
         expectSw("SET_PROFILE -> 6982", vc.setProfile(profile), 0x6982);
         expectSw("GET_PROFILE -> 6982", vc.getProfile(), 0x6982);
         expectSw("GET_AVATAR -> 6982", vc.getAvatarChunk(0xFF), 0x6982);

@@ -15,6 +15,7 @@ export const CARD_STATE_LABEL: Record<string, string> = {
   ADMIN_LOCKED: 'Khoá admin',
   REVOKED: 'Thu hồi',
   DISABLED: 'Vô hiệu',
+  PUK_BLOCKED: 'Khoá PUK',
 }
 
 export const PENDING_LABEL: Record<string, string> = {
@@ -44,6 +45,9 @@ export const ACTION_LABEL: Record<string, string> = {
   BACKUP: 'Sao lưu',
   RESTORE: 'Khôi phục',
   CARD_DISABLED: 'Thẻ vô hiệu',
+  PUK_BLOCKED: 'Khoá PUK',
+  RECOVER_KEY: 'Cấp khoá khôi phục',
+  RECOVER: 'Khôi phục thẻ (PIN, PUK mới)',
   ADMIN_LOGIN: 'Admin đăng nhập',
   ADMIN_PASSWORD: 'Admin đổi mật khẩu',
 }
@@ -87,4 +91,15 @@ export function actorLabel(actor: string): string {
   if (actor.startsWith('admin:')) return `Admin ${actor.slice(6)}`
   if (actor.startsWith('card:')) return `Thẻ ${actor.slice(5)}`
   return actor
+}
+
+/** PUK 8 chữ số ngẫu nhiên, không thiên lệch (bỏ byte ≥ 250). */
+export function randomPuk(): string {
+  let s = ''
+  const buf = new Uint8Array(32)
+  while (s.length < 8) {
+    crypto.getRandomValues(buf)
+    for (const b of buf) if (b < 250 && s.length < 8) s += String(b % 10)
+  }
+  return s
 }

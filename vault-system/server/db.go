@@ -38,7 +38,7 @@ func openDB(dsn string) (*sql.DB, error) {
 	return nil, fmt.Errorf("không kết nối được MySQL: %w", lastErr)
 }
 
-// migrate chạy từng câu lệnh trong schema.sql (các câu đều là CREATE ... IF NOT EXISTS).
+// migrate chạy từng câu lệnh trong schema.sql (CREATE ... IF NOT EXISTS và các ALTER chạy lại được).
 func migrate(db *sql.DB) error {
 	for _, stmt := range strings.Split(stripComments(schemaSQL), ";") {
 		if strings.TrimSpace(stmt) == "" {
